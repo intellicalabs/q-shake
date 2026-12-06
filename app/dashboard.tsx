@@ -1,15 +1,15 @@
 'use client';
 
-import Link from 'next/link';
 import { formatUnits } from 'viem/utils';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { modes, type DefiResult, type DemoEvent, type Mode, type Snapshot, type Stage, type SettlementSource } from '../lib/demo-types';
+import { TopBar } from './top-bar';
 
 const scenarios: Record<Mode, { label: string; detail: string }> = {
-  normal: { label: 'Secure purchase', detail: 'Run the signed purchase through settlement and encrypted delivery.' },
-  intercept: { label: 'Passive interception', detail: 'Capture the delivery packet and try to decrypt it using an unrelated key.' },
-  impersonate: { label: 'Seller impersonation', detail: 'Check a replacement signature against the pinned seller key.' },
-  tamper: { label: 'Quote tampering', detail: 'Change the signed amount and let the buyer verify the quote.' },
+  normal: { label: 'Normal', detail: 'Run the signed purchase through settlement and encrypted delivery.' },
+  intercept: { label: 'Intercept', detail: 'Capture the delivery packet and try to decrypt it using an unrelated key.' },
+  impersonate: { label: 'Impersonate', detail: 'Check a replacement signature against the pinned seller key.' },
+  tamper: { label: 'Tamper', detail: 'Change the signed amount and let the buyer verify the quote.' },
 };
 
 const pipeline = [
@@ -34,7 +34,36 @@ const readableError: Record<string, string> = {
   ENS_PIN_CONFIG_MISMATCH: 'The configured key fingerprints did not match the provisioned pins.',
 };
 
-export default function Dashboard(props: { buyerName: string; sellerName: string; identitySource: 'local' | 'ens'; settlementSource: SettlementSource; defiEnabled: boolean }) {
+type Tone = 'ok' | 'pending' | 'fail' | 'idle';
+const tagText: Record<Tone, string> = { ok: '[ OK ]', pending: '[ .. ]', fail: '[FAIL]', idle: '[ -- ]' };
+const toneLabel: Record<Tone, string> = { ok: 'Verified', pending: 'In progress', fail: 'Stopped', idle: 'Waiting' };
+
+function Tag({ tone }: { tone: Tone }) {
+  return (
+    <span className={`tag ${tone}`}>
+      {tone === 'pending' ? <>[ ..<span className="cursor" aria-hidden="true">▌</span>]</> : tagText[tone]}
+      <span className="sr-only"> {toneLabel[tone]}</span>
+    </span>
+  );
+}
+
+const short = (value: string) => value.length > 20 ? `${value.slice(0, 10)}…${value.slice(-8)}` : value;
+
+function CipherDump({ text }: { text: string }) {
+  const width = 48;
+  const rows: string[] = [];
+  for (let index = 0; index < text.length; index += width) rows.push(text.slice(index, index + width));
+  return (
+    <pre className="packet cipher" tabIndex={0}>
+      {rows.map((row, index) => (
+        <span key={index}><span className="off">{(index * width).toString(16).padStart(6, '0')}</span>{row}{'\n'}</span>
+      ))}
+    </pre>
+  );
+}
+
+export default function Dashboard(props: { buyerName: string; sellerName: string; identitySource: 'local' | 'ens'; settlementSource: SettlementSource; defiEnabled: boolean; initialView?: 'run' | 'result' }) {
+  const [view, setView] = useState<'run' | 'result'>(props.initialView ?? 'run');
   const [mode, setMode] = useState<Mode>('normal');
   const [runId, setRunId] = useState<string>();
   const [events, setEvents] = useState<DemoEvent[]>([]);
@@ -50,9 +79,16 @@ export default function Dashboard(props: { buyerName: string; sellerName: string
   const error = networkError || snapshot?.error;
   const payment = snapshot?.payment;
   const confirmed = events.some((event) => event.stage === 'paid') && Boolean(payment?.txHash);
-  const network = { anvil: 'Local Anvil settlement', hedera: 'Hedera Testnet · Simulated buyer' }[props.settlementSource];
+  const network = 'Hedera Testnet · Simulated buyer';
   const hederaReceipt = payment?.chainId === '296';
   const reached = pipeline.filter((step) => events.some((event) => event.stage === step.done)).length;
+  const runRef = useRef<() => void>(() => {});
+
+  function show(next: 'run' | 'result') {
+    setView(next);
+    window.history.replaceState(null, '', next === 'result' ? '/?view=result' : '/');
+    window.scrollTo({ top: 0 });
+  }
 
   useEffect(() => {
     if (!runId) return;
@@ -117,6 +153,21 @@ export default function Dashboard(props: { buyerName: string; sellerName: string
       setNetworkError(error instanceof Error ? error.message : 'Could not start the demo.');
     } finally { setLoading(false); }
   }
+  useEffect(() => {
+    runRef.current = () => { if (!active && !deciding) void run(); };
+  });
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.key.toLowerCase() !== 'r' || event.metaKey || event.ctrlKey || event.altKey || event.repeat) return;
+      if ((event.target as HTMLElement | null)?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (view !== 'run') return;
+      event.preventDefault();
+      runRef.current();
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [view]);
 
   async function copyCommitment() {
     if (!payment) return;
@@ -144,147 +195,210 @@ export default function Dashboard(props: { buyerName: string; sellerName: string
     } finally { setDeciding(false); }
   }
 
+  const steps: { label: string; detail: string; tone: Tone; elapsed?: number }[] = pipeline.map((step, index) => {
+    const event = events.find((item) => item.stage === step.done);
+    const current = (active || state === 'rejected' || state === 'failed') && index === reached;
+    const tone: Tone = event ? 'ok' : current && terminal(state) ? 'fail' : current ? 'pending' : 'idle';
+    return { label: step.label, detail: step.detail, tone, elapsed: event?.elapsedMs };
+  });
+  if (props.defiEnabled) {
+    const tone: Tone = defi?.state === 'failed' || defiError ? 'fail'
+      : deciding || defi?.state === 'pending' ? 'pending'
+        : defi ? 'ok' : 'idle';
+    steps.push({ label: 'Decide', detail: 'On-device model applies the execution policy', tone });
+  }
+
+  const outcomeTone = error ? 'fail' : state === 'delivered' ? 'ok' : active ? 'pending' : '';
+  const outcome = error ? readableError[error] || error : state === 'delivered' ? 'Research delivered and authenticated.' :
+    state === 'pending' ? 'Payment pending. Checking the original transaction.' : active ? 'Purchase in progress.' : 'Ready to run.';
+  const hasResult = Boolean(payment || snapshot?.observation || snapshot?.report || terminal(state));
+  const swapLinks = defi?.state === 'confirmed' && defi.txHash;
+
+  const tabs = (['run', 'result'] as const).map((value) => (
+    <button key={value} type="button" className={view === value ? 'nav-tab active' : 'nav-tab'} aria-current={view === value ? 'page' : undefined} onClick={() => show(value)}>
+      {value === 'run' ? 'Run' : 'Result'}
+    </button>
+  ));
+
   return (
     <>
-      <header className="top">
-        <div className="shell top-inner">
-          <div className="brand"><span aria-hidden="true" className="mark">Q<span>/</span>H</span> Q-Handshake</div>
-          <span className="local"><i /> {network}</span>
-        </div>
-      </header>
-      <main className="shell">
-        <section className="intro">
-          <h1>Private research,<br />public settlement.</h1>
-          <p>Two autonomous agents discover, sign and settle a fixed-price research purchase over an authenticated post-quantum channel.</p>
-        </section>
-        <section className="workspace" aria-label="Purchase console">
-          <div className="panel agent-panel">
-            <h2>Agent identities</h2>
-            <dl className="identities">
-              <div><dt>Buyer</dt><dd title={props.buyerName}>{props.buyerName}</dd></div>
-              <div><dt>Seller</dt><dd title={props.sellerName}>{props.sellerName}</dd></div>
-            </dl>
-            <p className="muted note">{props.identitySource === 'ens' ? 'ENS Sepolia discovery configured' : 'Local identity records'} · Pinned ML-DSA-65 keys</p>
-            <button className="run" disabled={active || deciding} onClick={run}>
-              <span>{active ? 'Purchase running…' : 'Run purchase'}</span><span aria-hidden="true">↗</span>
-            </button>
-            <p className="muted note">Deterministic policy · Synthetic data</p>
-            <Link className="quiet" href="/seller">Public seller profile</Link>
-          </div>
+      <TopBar active={view} status={network} tabs={tabs} />
 
-          <div className="panel pipeline-panel">
-            <h2>Protocol pipeline</h2>
-            <ol className="pipeline">
-              {pipeline.map((step, index) => {
-                const complete = events.some((event) => event.stage === step.done);
-                const current = (active || state === 'rejected' || state === 'failed') && index === reached;
-                return (
-                  <li key={step.label} className={complete ? 'verified' : current && terminal(state) ? 'rejected' : current ? 'current' : ''}>
-                    <span className="step-number" aria-hidden="true">{complete ? '✓' : String(index + 1).padStart(2, '0')}</span>
-                    <div><strong>{step.label}</strong><small>{step.detail}</small></div>
-                    <span className="sr-only">{complete ? 'Verified' : current && terminal(state) ? 'Stopped' : current ? 'In progress' : 'Waiting'}</span>
-                  </li>
-                );
-              })}
-            </ol>
-          </div>
-
-          <div className="panel packet-panel">
-            <h2>Packet inspector</h2>
-            <div className="packet">
-              <h3>Observed ciphertext</h3>
-              {snapshot?.observation ? <pre tabIndex={0}>{snapshot.observation.ciphertext}</pre> :
-                <p className="muted">Select passive interception to inspect the captured packet.</p>}
-              {snapshot?.observation?.rejected && <p className="rejection-text">Unrelated key rejected by AES-GCM.</p>}
-            </div>
-            <div className="packet plaintext">
-              <h3>Buyer plaintext</h3>
-              {snapshot?.report ? <pre tabIndex={0}>{snapshot.report}</pre> :
-                <p className="muted">The research stays locked until the buyer verifies and decrypts delivery.</p>}
-            </div>
-          </div>
-        </section>
-
-        <section className="details" aria-label="Run details">
-          <div className="panel">
-            <fieldset disabled={active || deciding}>
-              <legend>Security playground</legend>
-              <div className="modes">{modes.map((value) => (
+      {view === 'run' ? (
+        <main className="page">
+          <section aria-label="Agent handshake">
+            <div className="label section-label">Agent handshake</div>
+            <p className="handshake-line">
+              <b title={props.buyerName}>{props.buyerName}</b> → <b title={props.sellerName}>{props.sellerName}</b>
+              {' · '}{props.identitySource === 'ens' ? 'ENS Sepolia discovery' : 'Local identity records'} · pinned ML-DSA-65
+            </p>
+            <fieldset className="scenarios" disabled={active || deciding}>
+              <legend className="sr-only">Security scenario</legend>
+              {modes.map((value) => (
                 <label key={value} className={mode === value ? 'selected' : ''}>
                   <input type="radio" name="scenario" value={value} checked={mode === value} onChange={() => setMode(value)} />
-                  {scenarios[value].label}
+                  [ {scenarios[value].label.toUpperCase()} ]
                 </label>
-              ))}</div>
+              ))}
             </fieldset>
-            <p className="muted scenario-description">{scenarios[mode].detail}</p>
-            <p className={error ? 'outcome rejection-text' : state === 'delivered' ? 'outcome success-text' : 'outcome muted'} role="status">
-              {error ? readableError[error] || error : state === 'delivered' ? 'Research delivered and authenticated.' :
-                state === 'pending' ? 'Payment pending. Checking the original transaction.' : active ? 'Purchase in progress.' : 'Ready to run.'}
-            </p>
-            {(terminal(state) || (!runId && Boolean(networkError))) && <button className="quiet" disabled={deciding} onClick={reset}>Clear run view</button>}
-          </div>
-          <div className="panel receipt">
-            <h2>Settlement receipt</h2>
-            {!payment && <p className="muted">A confirmed receipt appears after payment.</p>}
-            {payment && <dl>
-              <div><dt>Status</dt><dd className={confirmed ? 'success-text' : terminal(state) ? 'rejection-text' : 'pending-text'}>{confirmed ? (hederaReceipt ? 'Confirmed on Hedera Testnet' : 'Confirmed on local Anvil') : terminal(state) ? 'Receipt unverified' : 'Pending receipt'}</dd></div>
-              <div><dt>Amount</dt><dd>{hederaReceipt ? `${formatUnits(BigInt(payment.amountAtomic), 8)} HBAR` : `${payment.amountAtomic} wei`}</dd></div>
-              {payment.gasUsed && <div><dt>Gas used</dt><dd>{payment.gasUsed}</dd></div>}
-              {payment.txHash && <div><dt>Transaction</dt><dd className="hash">{payment.txHash}</dd></div>}
-              <div><dt>Commitment</dt><dd className="hash">{payment.commitment}</dd></div>
-            </dl>}
-            {confirmed && hederaReceipt && <p className="note muted">Simulated buyer, real testnet settlement.</p>}
-            {payment && <div className="actions">
-              {confirmed && hederaReceipt && payment.txHash && /^0x[0-9a-f]{64}$/.test(payment.txHash) &&
-                <a className="quiet" href={`https://hashscan.io/testnet/transaction/${payment.txHash}`}>View on HashScan</a>}
-              <button className="quiet" onClick={copyCommitment}>{copyState ? 'Copied' : 'Copy commitment'}</button>
-              {snapshot?.hasAgreement && <a className="quiet" href={`/api/demo/agreement?runId=${runId}`}>Export agreement</a>}
-            </div>}
-          </div>
-        </section>
-        {props.defiEnabled && <section className="panel timeline receipt" aria-label="DeFi decision">
-          <h2>DeFi decision</h2>
-          <p className="muted">Apple’s on-device model combines the purchased report with a live SaucerSwap quote. Testnet only, capped at 0.02 HBAR plus gas.</p>
-          <div className="actions">
-            <button className="quiet" disabled={state !== 'delivered' || deciding || Boolean(defi && defi.state !== 'pending')} onClick={requestDecision}>
-              {deciding ? 'Evaluating quote and receipt…' : defi?.state === 'pending' ? 'Check swap receipt' : 'Run DeFi agent'}
+            <p className="scenario-detail">{scenarios[mode].detail}</p>
+            <button className="btn-primary" disabled={active || deciding} onClick={run} aria-keyshortcuts="R">
+              <span>{active ? 'Purchase running…' : 'Run purchase'}</span><span className="key" aria-hidden="true">R</span>
             </button>
+          </section>
+
+          <ol className="tape" aria-label="Protocol progress" style={{ '--steps': steps.length } as CSSProperties}>
+            {steps.map((step, index) => (
+              <li key={step.label} className={step.tone === 'pending' ? 'current' : step.tone === 'fail' ? 'stopped' : ''}>
+                <div className="tape-top">
+                  <span className="tape-name"><span>{String(index + 1).padStart(2, '0')}</span>{step.label}</span>
+                  <Tag tone={step.tone} />
+                </div>
+                <div className="tape-detail" title={step.detail}>{step.detail}</div>
+                <div className="tape-time num">{step.elapsed !== undefined ? `+${step.elapsed} ms` : ' '}</div>
+              </li>
+            ))}
+          </ol>
+
+          <div className="outcome-row">
+            <p className={`outcome ${outcomeTone}`} role="status">{outcome}</p>
+            <div className="receipt-links">
+              {(terminal(state) || (!runId && Boolean(networkError))) &&
+                <button className="link" disabled={deciding} onClick={reset}>Clear run</button>}
+              <button className="link" disabled={!hasResult} onClick={() => show('result')}>View result →</button>
+            </div>
           </div>
-          <div aria-live="polite">
-            {defiError && <p className="rejection-text">{defiError}</p>}
-            {defi && <>
-              <p><strong>Model decision: {defi.modelAction === 'swap' ? 'Swap HBAR for SAUCE' : 'Hold HBAR'}</strong></p>
-              <p>{defi.reason}</p>
-              <dl>
-                <div><dt>Live quote</dt><dd>0.02 HBAR for {defi.quotedOutput} SAUCE</dd></div>
-                <div><dt>Quote block</dt><dd>{defi.quoteBlock}</dd></div>
-                <div><dt>Estimated price impact</dt><dd>{defi.impactBps} bps</dd></div>
-                <div><dt>Minimum output</dt><dd>{defi.minOutput} SAUCE</dd></div>
-                {defi.received && <div><dt>Actual output</dt><dd>{defi.received} SAUCE</dd></div>}
-                {defi.txHash && <div><dt>Swap transaction</dt><dd className="hash">{defi.txHash}</dd></div>}
-              </dl>
-              <p className={defi.state === 'confirmed' ? 'success-text' : 'muted'}>
-                {defi.state === 'confirmed' ? 'Swap confirmed on Hedera Testnet.' : defi.state === 'pending'
-                  ? 'Waiting for the original swap receipt.' : defi.state === 'failed' ? 'Swap reverted on Hedera Testnet.' : defi.guardrail ?? 'No swap submitted.'}
-              </p>
-              {defi.state === 'confirmed' && <div className="actions">
-                <a className="quiet" href={`https://hashscan.io/testnet/transaction/${defi.txHash}`}>Swap on HashScan</a>
-                <a className="quiet" href={`https://testnet.mirrornode.hedera.com/api/v1/contracts/results/${defi.txHash}`}>Mirror receipt</a>
-              </div>}
-            </>}
-          </div>
-        </section>}
-        <section className="panel timeline" aria-label="Event timeline">
-          <h2>Event timeline</h2>
-          {events.length ? <ol>{events.map((event) => (
-            <li key={event.id}><time>{event.elapsedMs} ms</time><span>{event.message}</span></li>
-          ))}</ol> : <p className="muted">Protocol events appear here during a run.</p>}
-        </section>
-        <footer className="security">
-          <p><strong>ML-KEM-768</strong> establishes a shared secret. <strong>ML-DSA-65</strong> signs messages and terms. <strong>HKDF-SHA-256</strong> derives directional keys. <strong>AES-256-GCM</strong> protects payloads.</p>
-          <p>Experimental protocol. Initial trust uses pinned keys. Chain security is classical, payment metadata is public, and delivery has no fair-exchange guarantee.</p>
-        </footer>
-      </main>
+        </main>
+      ) : (
+        <main className="page">
+          {!hasResult && !defi ? (
+            <section className="empty">
+              <p>No result yet. Start a purchase on the Run tab.</p>
+              <button className="btn-secondary" onClick={() => show('run')}>← Go to run</button>
+            </section>
+          ) : <>
+            {props.defiEnabled && (
+              <section className="section" aria-label="DeFi decision">
+                <div className="label section-label">DeFi decision</div>
+                {!defi ? (
+                  <div>
+                    <p className="muted" style={{ maxWidth: '62ch', margin: '0 0 24px' }}>
+                      Apple’s on-device model combines the purchased report with a live SaucerSwap quote. Testnet only, capped at 0.02 HBAR plus gas.
+                    </p>
+                    <button className="btn-primary" disabled={state !== 'delivered' || deciding} onClick={requestDecision}>
+                      {deciding ? 'Evaluating quote and receipt…' : 'Run DeFi agent'}
+                    </button>
+                    {state !== 'delivered' && <p className="guard muted">Available after the research is delivered.</p>}
+                    <div aria-live="polite">{defiError && <p className="guard outcome fail">{defiError}</p>}</div>
+                  </div>
+                ) : (
+                  <div className="decision" aria-live="polite">
+                    <div>
+                      <p className={defi.modelAction === 'swap' ? 'verdict' : 'verdict hold'}>{defi.modelAction === 'swap' ? 'SWAP' : 'HOLD'}</p>
+                      <p className="trade num">0.02 HBAR → {defi.received ?? defi.quotedOutput} SAUCE</p>
+                      <div className="label trade-meta">
+                        {defi.received ? `quoted ${defi.quotedOutput} · ` : ''}min {defi.minOutput} SAUCE · impact {defi.impactBps} bps · quote block {defi.quoteBlock}
+                      </div>
+                      <blockquote className="reason">{defi.reason}</blockquote>
+                      <p className={`guard outcome ${defi.state === 'confirmed' ? 'ok' : defi.state === 'failed' ? 'fail' : defi.state === 'pending' ? 'pending' : ''}`}>
+                        {defi.state === 'confirmed' ? 'Swap confirmed on Hedera Testnet.' : defi.state === 'pending'
+                          ? 'Waiting for the original swap receipt.' : defi.state === 'failed' ? 'Swap reverted on Hedera Testnet.' : defi.guardrail ?? 'No swap submitted.'}
+                      </p>
+                      {defi.state === 'pending' && <button className="btn-secondary" disabled={deciding} onClick={requestDecision}>{deciding ? 'Checking…' : 'Check swap receipt'}</button>}
+                      {defiError && <p className="guard outcome fail">{defiError}</p>}
+                    </div>
+                    <dl className="kv">
+                      <div className="label kv-title">Execution policy</div>
+                      <div><dt>Venue</dt><dd>SaucerSwap V1</dd></div>
+                      <div><dt>Route</dt><dd>HBAR → SAUCE</dd></div>
+                      <div><dt>Spend cap</dt><dd className="num">0.02 HBAR</dd></div>
+                      <div><dt>Live quote</dt><dd className="num">{defi.quotedOutput} SAUCE</dd></div>
+                      <div><dt>Min out</dt><dd className="num">{defi.minOutput} SAUCE</dd></div>
+                      {defi.received && <div><dt>Actual out</dt><dd className="num">{defi.received} SAUCE</dd></div>}
+                    </dl>
+                  </div>
+                )}
+              </section>
+            )}
+
+            <section className="section" aria-label="Settlement receipts">
+              <div className="label section-label">Settlement receipts</div>
+              {!payment ? <p className="muted">A confirmed receipt appears after payment.</p> : <>
+                <div className="receipts">
+                  <div className="receipt">
+                    <div className="receipt-head">
+                      <span>Research payment · <span className="num">{formatUnits(BigInt(payment.amountAtomic), 8)} HBAR</span></span>
+                      <span>{confirmed ? <><Tag tone="ok" /> Hedera Testnet</> : terminal(state) ? <><Tag tone="fail" /> Unverified</> : <><Tag tone="pending" /> Pending</>}</span>
+                    </div>
+                    <div className="receipt-hash">
+                      <span className="label">Tx</span><span className="hash" title={payment.txHash}>{payment.txHash ? short(payment.txHash) : 'awaiting'}</span>
+                    </div>
+                    <div className="receipt-hash">
+                      <span className="label">Commit</span><span className="hash" title={payment.commitment}>{short(payment.commitment)}</span>
+                    </div>
+                    <div className="receipt-links">
+                      {confirmed && hederaReceipt && payment.txHash && /^0x[0-9a-f]{64}$/.test(payment.txHash) &&
+                        <a className="link" href={`https://hashscan.io/testnet/transaction/${payment.txHash}`}>HashScan ↗</a>}
+                      <button className="link" onClick={copyCommitment}>{copyState ? 'Copied' : 'Copy commitment'}</button>
+                    </div>
+                    {confirmed && hederaReceipt && <p className="evidence-note">Simulated buyer, real testnet settlement.</p>}
+                  </div>
+                  <div className="receipt">
+                    <div className="receipt-head">
+                      <span>Swap{defi?.received ? <> · <span className="num">0.02 HBAR → {defi.received} SAUCE</span></> : ''}</span>
+                      <span>{defi?.state === 'confirmed' ? <><Tag tone="ok" /> Confirmed</> : defi?.state === 'failed' ? <><Tag tone="fail" /> Reverted</> : defi?.state === 'pending' ? <><Tag tone="pending" /> Pending</> : <Tag tone="idle" />}</span>
+                    </div>
+                    <div className="receipt-hash">
+                      <span className="label">Tx</span><span className="hash" title={defi?.txHash}>{defi?.txHash ? short(defi.txHash) : defi ? 'no swap submitted' : 'awaiting decision'}</span>
+                    </div>
+                    {swapLinks && <div className="receipt-links">
+                      <a className="link" href={`https://hashscan.io/testnet/transaction/${defi.txHash}`}>HashScan ↗</a>
+                      <a className="link" href={`https://testnet.mirrornode.hedera.com/api/v1/contracts/results/${defi.txHash}`}>Mirror ↗</a>
+                    </div>}
+                  </div>
+                </div>
+                {snapshot?.hasAgreement && <div className="receipt-actions">
+                  <a className="btn-secondary" href={`/api/demo/agreement?runId=${runId}`}>Export agreement</a>
+                </div>}
+              </>}
+            </section>
+
+            <section className="section" aria-label="Protocol evidence">
+              <div className="label section-label">Protocol evidence</div>
+              <div className="evidence">
+                <div>
+                  <div className="label">What an eavesdropper sees</div>
+                  {snapshot?.observation ? <CipherDump text={snapshot.observation.ciphertext} /> :
+                    <p className="evidence-note">Run the Intercept scenario to capture the delivery packet.</p>}
+                  {snapshot?.observation?.rejected && <p className="evidence-note fail">Unrelated key rejected by AES-256-GCM.</p>}
+                </div>
+                <div>
+                  <div className="label">What the buyer decrypted</div>
+                  {snapshot?.report ? <pre className="packet plain" tabIndex={0}>{snapshot.report}</pre> :
+                    <p className="evidence-note">The research stays locked until the buyer verifies and decrypts delivery.</p>}
+                </div>
+              </div>
+            </section>
+
+            <section className="section" aria-label="Event log">
+              <details className="log">
+                <summary>
+                  <span>Event log · {events.length} events{events.length ? ` · ${(events.at(-1)!.elapsedMs / 1000).toFixed(2)} s` : ''}</span>
+                  <span className="toggle" aria-hidden="true">[ show ]</span>
+                </summary>
+                {events.length ? <ol>{events.map((event) => (
+                  <li key={event.id}><time className="num">+{event.elapsedMs} ms</time><span className="stage">{event.stage.replace('_', ' ')}</span><span>{event.message}</span></li>
+                ))}</ol> : <p className="muted" style={{ padding: '0 16px 12px' }}>Protocol events appear here during a run.</p>}
+              </details>
+            </section>
+          </>}
+        </main>
+      )}
+
+      <footer className="footer">
+        <p>ML-KEM-768 · ML-DSA-65 · HKDF-SHA-256 · AES-256-GCM</p>
+        <p className="caveat">Experimental protocol. Pinned initial trust, classical chain security, public payment metadata, no fair-exchange guarantee.</p>
+      </footer>
     </>
   );
 }

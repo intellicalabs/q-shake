@@ -5,14 +5,13 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { normalize } from 'viem/ens';
 import { z } from 'zod';
 import { provisionAgent } from './agent-keys';
-import { anvilSettlement } from './anvil';
 import { randomId, sha256 } from './crypto';
 import type { DefiResult, Mode, SettlementSource, Snapshot, Stage } from './demo-types';
 import { ensDiscovery } from './ens';
 import { sessionTtl } from './handshake';
 import { Ledger, type Recovery } from './ledger';
 import { executePurchase } from './purchase';
-import { address, amount, HEDERA_TESTNET_CHAIN_ID, name, parse, type Agreement } from './schemas';
+import { address, HEDERA_TESTNET_CHAIN_ID, name, parse, type Agreement } from './schemas';
 import { hederaSettlement } from './hedera';
 import { evaluateHederaDefi } from './hedera-defi';
 
@@ -26,8 +25,7 @@ function createState() {
 const state = shared.qHandshakeDemo ??= createState();
 
 function settlementSource(): SettlementSource {
-  const mode = process.env.QH_SETTLEMENT;
-  return mode === 'hedera' ? 'hedera' : 'anvil';
+  return 'hedera';
 }
 
 export function publicConfig() {
@@ -42,8 +40,7 @@ export function publicConfig() {
 }
 
 function paymentLedger() {
-  const source = settlementSource();
-  return new Ledger(join(data, source === 'anvil' ? 'payments' : `${source}-payments`));
+  return new Ledger(join(data, `${settlementSource()}-payments`));
 }
 
 function hederaKey(role: 'buyer' | 'seller') {
@@ -69,22 +66,7 @@ function hederaPaymentConfig(run?: Omit<Recovery, 'payment'>) {
 }
 
 function paymentConfig(run?: Omit<Recovery, 'payment'>) {
-  const source = settlementSource();
-  if (source === 'hedera') return hederaPaymentConfig(run);
-  const key = parse(hex, readFileSync(join(data, 'anvil-buyer.key'), 'utf8'), 'ANVIL_SIGNER_INVALID');
-  const policy = {
-    chainId: '31337',
-    settlementContract: parse(address, process.env.QH_ANVIL_CONTRACT, 'ANVIL_CONFIG_INVALID'),
-    payer: privateKeyToAccount(key).address.toLowerCase(),
-    payee: parse(address, process.env.QH_ANVIL_PAYEE, 'ANVIL_CONFIG_INVALID'),
-    amountAtomic: parse(amount, process.env.DEMO_PRICE_ATOMIC || '1000000000000000', 'PRICE_INVALID'),
-    budget: parse(amount, process.env.DEMO_MAX_SPEND_ATOMIC || '10000000000000000', 'BUDGET_INVALID'),
-  };
-  const settlement = anvilSettlement({
-    rpc: process.env.QH_ANVIL_RPC ?? '', key, policy, ledger: paymentLedger(), run,
-    runtimeCodeHash: parse(hex, process.env.QH_ANVIL_CODE_HASH, 'ANVIL_CONFIG_INVALID'),
-  });
-  return { policy, settlement };
+  return hederaPaymentConfig(run);
 }
 
 function configuration(run: Omit<Recovery, 'payment'>) {
@@ -104,9 +86,8 @@ function configuration(run: Omit<Recovery, 'payment'>) {
   const peer = { name: sellerName, publicKey: seller.pin, keyId: sha256(seller.pin) };
   const ens = mode === 'ens' ? ensDiscovery({
     rpc: process.env.ENS_RPC_URL ?? '', endpoint: process.env.ENS_SELLER_ENDPOINT ?? '', seller: peer,
-    payee: settlementSource() !== 'anvil'
-      ? parse(address, readFileSync(join(data, 'anvil-payee.txt'), 'utf8'), 'ENS_PAYEE_INVALID')
-      : policy.payee,
+    // The published qhandshake.payee record. The file name predates Hedera-only settlement.
+    payee: parse(address, readFileSync(join(data, 'anvil-payee.txt'), 'utf8').trim(), 'ENS_PAYEE_INVALID'),
   }) : undefined;
   // ENS authenticates the seller profile. The quote separately binds the operator-pinned Testnet recipient.
   const discover = async () => ({ ...(ens ? await ens() : peer), payee: policy.payee });
@@ -140,7 +121,7 @@ function finish(id: string) {
 }
 
 function resumeUnfinished() {
-  if (state.active || (!process.env.QH_ANVIL_RPC && process.env.QH_HEDERA_LOCAL !== '1')) return;
+  if (state.active || process.env.QH_HEDERA_LOCAL !== '1') return;
   const unfinished = paymentLedger().unfinishedRuns();
   if (unfinished.length === 0) return;
   state.active = true;

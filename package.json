@@ -15,7 +15,6 @@
     "build": "next build --webpack",
     "lint": "eslint .",
     "test:contracts": "forge test --offline",
-    "test:smoke": "node scripts/smoke.mjs",
     "ens:sponsor": "node --env-file-if-exists=.env.local scripts/ens-sponsor.mjs",
     "hedera:testnet": "node --env-file-if-exists=.env.local scripts/hedera-testnet.mjs"
   },

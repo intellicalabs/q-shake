@@ -1,5 +1,5 @@
 export const modes = ['normal', 'intercept', 'impersonate', 'tamper'] as const;
-export type SettlementSource = 'anvil' | 'hedera';
+export type SettlementSource = 'hedera';
 export type Mode = typeof modes[number];
 export const stages = ['resolving', 'authenticating', 'secured', 'quote_verified', 'paying', 'pending', 'paid', 'delivered', 'rejected', 'failed'] as const;
 export type Stage = typeof stages[number];

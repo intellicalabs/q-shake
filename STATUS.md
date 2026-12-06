@@ -11,6 +11,12 @@
 - [ ] Hedera Most Profitable Agent qualifying revenue and input cost
 - [ ] Demo recording and submission
 
+## Latest changes (2026-12-06)
+
+- Removed local Anvil settlement. The launcher, server and dashboard settle on Hedera Testnet only and refuse any other `QH_SETTLEMENT` value. Deleted `lib/anvil.ts` and the Anvil-only `scripts/smoke.mjs` (`pnpm test:smoke`). ENS discovery still checks the published `qhandshake.payee` record stored in `local-data/anvil-payee.txt`. The Anvil evidence below is historical.
+- Redesigned the UI as a clean terminal across three views: Run (`/`), Result (`/?view=result`) and the public Seller page (`/seller`). Run and Result share client state, so switching views keeps the active run. Design source: `.superdesign/design-system.md`.
+- `pnpm lint`, `pnpm typecheck` and `pnpm test` (30 tests) passed after both changes. No purchase has been run through the redesigned UI yet.
+
 ## Verified locally
 
 - Toolchain used on 2026-12-06 was Node 26.12.1, pnpm 10.28.1, Foundry 1.3.5, Solidity 0.8.29 (Cancun), Next.js 16.5.0, TypeScript 5.9.3, and Noble Post-Quantum 0.7.1.
