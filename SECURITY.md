@@ -1,0 +1,14 @@
+# Security checklist
+- [ ] Pin exact library versions; inspect API and use secure randomness.
+- [ ] Canonical deterministic encoding, strict schemas and domain separation tested.
+- [ ] Both identities pinned independently of untrusted ENS/endpoint data.
+- [ ] Signed hello binds identities, suite, session, nonce, expiry and KEM material; server binds full client hello.
+- [ ] Mutual encrypted key confirmation before quote; directional keys and unique nonces; AAD and counters checked.
+- [ ] Replay and expiry rejected; no reuse of ephemeral keys across sessions.
+- [ ] Signed quote binds payer/payee, chain, contract, asset, amount, service, expiry and transcript; buyer acceptance verified.
+- [ ] Commitment includes signed package and random salt; no plaintext or secret in chain record.
+- [ ] Receipt checked via trusted RPC, exact event fields and success; pending/failed never release service.
+- [ ] Idempotency persisted; no duplicate spend on retry; server-only keys and spending cap.
+- [ ] Real attack paths use real verifier/decryptor; no UI-only success/failure.
+- [ ] Input limits, local/authenticated routes, endpoint allowlist, redacted logs, no production keys.
+- [ ] Clearly disclose experimental protocol, classical chain security, initial trust, public metadata, no fair exchange.
