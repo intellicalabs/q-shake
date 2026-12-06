@@ -79,7 +79,7 @@ export default function Dashboard(props: { buyerName: string; sellerName: string
   const error = networkError || snapshot?.error;
   const payment = snapshot?.payment;
   const confirmed = events.some((event) => event.stage === 'paid') && Boolean(payment?.txHash);
-  const network = 'Hedera Testnet · Simulated buyer';
+  const network = 'Hedera Testnet';
   const hederaReceipt = payment?.chainId === '296';
   const reached = pipeline.filter((step) => events.some((event) => event.stage === step.done)).length;
   const runRef = useRef<() => void>(() => {});
@@ -341,7 +341,6 @@ export default function Dashboard(props: { buyerName: string; sellerName: string
                         <a className="link" href={`https://hashscan.io/testnet/transaction/${payment.txHash}`}>HashScan ↗</a>}
                       <button className="link" onClick={copyCommitment}>{copyState ? 'Copied' : 'Copy commitment'}</button>
                     </div>
-                    {confirmed && hederaReceipt && <p className="evidence-note">Simulated buyer, real testnet settlement.</p>}
                   </div>
                   <div className="receipt">
                     <div className="receipt-head">
