@@ -8,7 +8,13 @@ export function verifyExport(exported, buyerKey, sellerKey) {
   const sha256 = (data) => createHash('sha256').update(data).digest('hex');
   const { agreement, commitment } = exported;
   const { quote, buyerKeyId, sellerKeyId, buyerSignature, sellerSignature, salt } = agreement;
-  const fields = 'amountAtomic asset buyerKeyId chainId expiresAt payee payer quoteId sellerKeyId serviceDescriptionHash serviceId sessionId settlementContract transcriptHash version';
+  const fields = 'amountAtomic asset buyerKeyId chainId expiresAt payee payer quoteId sellerKeyId serviceDescriptionHash serviceId sessionId settlementContract transcriptHash version'.split(' ');
+  if (quote.asset === 'hbar') {
+    if (quote.chainId !== '296' || !/^[1-9][0-9]{0,18}$/.test(quote.amountAtomic) ||
+        BigInt(quote.amountAtomic) > (1n << 63n) - 1n) throw new Error('Hedera quote context mismatch');
+  } else if (quote.asset !== 'native' || quote.chainId === '296') {
+    throw new Error('Agreement asset invalid');
+  }
   const canonicalBytes = (value, length) => {
     if (typeof value !== 'string') throw new Error('Invalid agreement encoding');
     const bytes = Buffer.from(value, 'base64url');
@@ -16,7 +22,7 @@ export function verifyExport(exported, buyerKey, sellerKey) {
     return bytes;
   };
   if (Object.keys(agreement).sort().join(' ') !== 'buyerKeyId buyerSignature quote salt sellerKeyId sellerSignature' ||
-      Object.keys(quote).sort().join(' ') !== fields || quote.version !== 1 ||
+      Object.keys(quote).sort().join(' ') !== fields.sort().join(' ') || quote.version !== 1 ||
       buyerKey.length !== 1952 || sellerKey.length !== 1952 ||
       buyerKeyId !== sha256(buyerKey) || sellerKeyId !== sha256(sellerKey) ||
       quote.buyerKeyId !== buyerKeyId || quote.sellerKeyId !== sellerKeyId) throw new Error('Agreement context mismatch');

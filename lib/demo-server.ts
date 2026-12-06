@@ -7,34 +7,70 @@ import { z } from 'zod';
 import { provisionAgent } from './agent-keys';
 import { anvilSettlement } from './anvil';
 import { randomId, sha256 } from './crypto';
-import type { Mode, Snapshot, Stage } from './demo-types';
+import type { DefiResult, Mode, SettlementSource, Snapshot, Stage } from './demo-types';
 import { ensDiscovery } from './ens';
 import { sessionTtl } from './handshake';
 import { Ledger, type Recovery } from './ledger';
 import { executePurchase } from './purchase';
-import { address, amount, name, parse, type Agreement } from './schemas';
+import { address, amount, HEDERA_TESTNET_CHAIN_ID, name, parse, type Agreement } from './schemas';
+import { hederaSettlement } from './hedera';
+import { evaluateHederaDefi } from './hedera-defi';
 
 const data = join(process.cwd(), 'local-data');
 const hex = z.custom<`0x${string}`>((value) => typeof value === 'string' && /^0x[0-9a-fA-F]{64}$/.test(value));
-type Run = { snapshot: Snapshot; agreement?: Agreement; started: number };
+type Run = { snapshot: Snapshot; agreement?: Agreement; defi?: DefiResult; started: number };
 const shared = globalThis as typeof globalThis & { qHandshakeDemo?: ReturnType<typeof createState> };
 function createState() {
   return { runs: new Map<string, Run>(), replay: new Map<string, number>(), active: false, lastRun: 0 };
 }
 const state = shared.qHandshakeDemo ??= createState();
 
+function settlementSource(): SettlementSource {
+  const mode = process.env.QH_SETTLEMENT;
+  return mode === 'hedera' ? 'hedera' : 'anvil';
+}
+
 export function publicConfig() {
   const identitySource = process.env.DEMO_MODE === 'ens' ? 'ens' : 'local';
   return {
     identitySource,
+    settlementSource: settlementSource(),
+    defiEnabled: process.env.QH_HEDERA_LOCAL === '1' && process.env.QH_HEDERA_DEFI === '1',
     buyerName: identitySource === 'ens' ? process.env.ENS_BUYER_NAME || 'Buyer' : 'buyer.local',
     sellerName: identitySource === 'ens' ? process.env.ENS_SELLER_NAME || 'Seller' : 'seller.local',
   } as const;
 }
 
-function paymentLedger() { return new Ledger(join(data, 'payments')); }
+function paymentLedger() {
+  const source = settlementSource();
+  return new Ledger(join(data, source === 'anvil' ? 'payments' : `${source}-payments`));
+}
+
+function hederaKey(role: 'buyer' | 'seller') {
+  const raw = readFileSync(join(data, `hedera-${role}.key`), 'utf8').trim().replace(/^0x/i, '');
+  return parse(hex, `0x${raw}`, 'HEDERA_SIGNER_INVALID');
+}
+
+function hederaPaymentConfig(run?: Omit<Recovery, 'payment'>) {
+  const deployment = parse(z.object({ address, runtimeCodeHash: hex }),
+    JSON.parse(readFileSync(join(data, 'hedera-deployment.json'), 'utf8')), 'HEDERA_DEPLOYMENT_INVALID');
+  const key = hederaKey('buyer');
+  const tinybars = z.string().refine((value) => /^[1-9][0-9]{0,18}$/.test(value) && BigInt(value) <= (1n << 63n) - 1n);
+  const policy = {
+    chainId: HEDERA_TESTNET_CHAIN_ID,
+    settlementContract: deployment.address,
+    payer: privateKeyToAccount(key).address.toLowerCase(),
+    payee: privateKeyToAccount(hederaKey('seller')).address.toLowerCase(),
+    amountAtomic: parse(tinybars, process.env.HEDERA_DEMO_PRICE_TINYBARS || '1000000', 'HEDERA_PRICE_INVALID'),
+    budget: parse(tinybars, process.env.HEDERA_DEMO_MAX_TINYBARS || '10000000', 'HEDERA_BUDGET_INVALID'),
+  };
+  const settlement = hederaSettlement({ key, policy, ledger: paymentLedger(), run, runtimeCodeHash: deployment.runtimeCodeHash });
+  return { policy, settlement };
+}
 
 function paymentConfig(run?: Omit<Recovery, 'payment'>) {
+  const source = settlementSource();
+  if (source === 'hedera') return hederaPaymentConfig(run);
   const key = parse(hex, readFileSync(join(data, 'anvil-buyer.key'), 'utf8'), 'ANVIL_SIGNER_INVALID');
   const policy = {
     chainId: '31337',
@@ -66,9 +102,14 @@ function configuration(run: Omit<Recovery, 'payment'>) {
       sha256(seller.pin) !== process.env.SELLER_MLDSA_KEY_PIN)) throw new Error('ENS_PIN_CONFIG_MISMATCH');
   const { policy, settlement } = paymentConfig(run);
   const peer = { name: sellerName, publicKey: seller.pin, keyId: sha256(seller.pin) };
-  const discover = mode === 'ens' ? ensDiscovery({
-    rpc: process.env.ENS_RPC_URL ?? '', endpoint: process.env.ENS_SELLER_ENDPOINT ?? '', seller: peer, payee: policy.payee,
-  }) : async () => ({ ...peer, payee: policy.payee });
+  const ens = mode === 'ens' ? ensDiscovery({
+    rpc: process.env.ENS_RPC_URL ?? '', endpoint: process.env.ENS_SELLER_ENDPOINT ?? '', seller: peer,
+    payee: settlementSource() !== 'anvil'
+      ? parse(address, readFileSync(join(data, 'anvil-payee.txt'), 'utf8'), 'ENS_PAYEE_INVALID')
+      : policy.payee,
+  }) : undefined;
+  // ENS authenticates the seller profile. The quote separately binds the operator-pinned Testnet recipient.
+  const discover = async () => ({ ...(ens ? await ens() : peer), payee: policy.payee });
   return { buyer: buyer.agent, seller: seller.agent, buyerPin: buyer.pin, sellerPin: seller.pin, policy, settlement, discover };
 }
 
@@ -99,7 +140,7 @@ function finish(id: string) {
 }
 
 function resumeUnfinished() {
-  if (state.active || !process.env.QH_ANVIL_RPC) return;
+  if (state.active || (!process.env.QH_ANVIL_RPC && process.env.QH_HEDERA_LOCAL !== '1')) return;
   const unfinished = paymentLedger().unfinishedRuns();
   if (unfinished.length === 0) return;
   state.active = true;
@@ -149,6 +190,29 @@ function resumeUnfinished() {
 export function getRun(id: string) {
   if (!state.runs.has(id)) resumeUnfinished();
   return state.runs.get(id);
+}
+
+export async function runDefi(id: string) {
+  const run = state.runs.get(id);
+  const { payment, report } = run?.snapshot ?? {};
+  if (!publicConfig().defiEnabled || settlementSource() !== 'hedera' ||
+      run?.snapshot.state !== 'delivered' || payment?.chainId !== HEDERA_TESTNET_CHAIN_ID ||
+      !payment.txHash || !report) throw new Error('DEFI_DELIVERED_REPORT_REQUIRED');
+  if (run.defi && run.defi.state !== 'pending') return run.defi;
+  if (state.active) throw new Error('DEFI_RUN_BUSY');
+  state.active = true;
+  try {
+    run.defi = await evaluateHederaDefi({
+      directory: data, key: hederaKey('buyer'), runId: id,
+      commitment: parse(hex, payment.commitment, 'DEFI_COMMITMENT_INVALID'), report, previous: run.defi,
+    });
+    return run.defi;
+  } catch (error) {
+    const code = safeError(error);
+    throw new Error(code === 'DEMO_RUNTIME_FAILED' ? 'DEFI_EXECUTION_UNAVAILABLE' : code);
+  } finally {
+    state.active = false;
+  }
 }
 
 export function startRun(mode: Mode) {

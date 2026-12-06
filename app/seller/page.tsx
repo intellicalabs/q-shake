@@ -29,7 +29,7 @@ export default function SellerPage() {
             <div><dt>Service ID</dt><dd>{serviceId}</dd></div>
             <div><dt>Cryptographic suite</dt><dd>{SUITE}</dd></div>
           </dl>
-          <p className="muted">The demo buyer verifies the signed quote and the local Anvil receipt before it decrypts the research. Purchases run in the local demo.</p>
+          <p className="muted">The demo buyer verifies the signed quote and the settlement receipt before it decrypts the research. Purchases run in the local demo.</p>
         </section>
       </main>
     </>

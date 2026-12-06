@@ -6,7 +6,7 @@ Two deterministic agents buy and deliver confidential synthetic research. The bu
 
 ## Public seller profile
 
-Deploy the Next.js project to Vercel from the GitHub repository. Open `/seller` on the deployed domain for the seller’s identity and service description. Without a running local Anvil launcher, `/` redirects to the public profile. The purchase dashboard requires the local launcher and serves only loopback requests.
+Deploy the Next.js project to Vercel from the GitHub repository. Open `/seller` on the deployed domain for the seller’s identity and service description. The public deployment serves the read-only profile and redirects `/` to `/seller`. The purchase dashboard requires the local launcher and serves only loopback requests.
 
 For the custom domain, add the full hostname to the Vercel project first and copy the CNAME target Vercel displays into your DNS provider. When the public `/seller` URL loads over HTTPS, set that exact URL as `qhandshake.endpoint` and `ENS_SELLER_ENDPOINT`. [Vercel custom domain setup](https://vercel.com/docs/domains/working-with-domains/add-a-domain)
 
@@ -44,16 +44,16 @@ node scripts/verify-agreement.mjs /path/to/q-handshake-agreement.json
 cast receipt "$TX_HASH" --rpc-url "$(cat local-data/anvil-rpc.txt)"
 ```
 
-Set `TX_HASH` to the transaction hash shown in the dashboard. Compare the printed commitment to the first indexed argument of `PaymentSettled` in the receipt. The dashboard only serves the export after delivery. The package contains the commitment salt and economic terms. Keep it private.
+For Anvil, set `TX_HASH` to the transaction hash shown in the dashboard and compare the printed commitment to the first indexed argument of `PaymentSettled`. For Hedera Testnet, open the dashboard's HashScan link and compare the commitment, payer, payee and tinybar amount to the `PaymentSettled` event. The dashboard serves the export after delivery. Keep the package private because it contains the commitment salt and economic terms.
 
-The launcher stores local key files, Anvil state, and the payment journal in `local-data/`. The journal reserves the quote and commitment and stores the signed transaction hash before broadcast. A pending run polls that hash until the session expires. After a restart, an unfinished run can recover its receipt using the original hash. The ephemeral delivery channel is discarded, so the demo reports a lost delivery session when it recovers a confirmed receipt. To investigate a commitment outside the dashboard, inspect the hash in `local-data/payments/commitment-<commitment>.json` with `cast receipt`. The demo never automatically resubmits a reservation.
+The launcher stores local key files, Anvil state, and payment journals in `local-data/`. The journal reserves the quote and commitment and stores the signed transaction hash before broadcast. A pending run polls that hash until the session expires. After a restart, an unfinished run can recover its receipt using the original hash. The ephemeral delivery channel is discarded, so the demo reports a lost delivery session when it recovers a confirmed receipt. To investigate a commitment outside the dashboard, look up `commitment-<commitment>.json` under `local-data/payments/` for Anvil or `local-data/hedera-payments/` for Hedera Testnet, then query the settlement network with the recorded hash. The demo never automatically resubmits a reservation.
 
 ## Optional Sepolia ENS discovery
 
 1. Run one default local purchase to provision the two independent key stores. If you need names, register a parent on the [Sepolia ENS App](https://sepolia.app.ens.domains/) from your testnet wallet, then create buyer and seller subnames with resolvers and address records. Sepolia registration needs Sepolia ETH for gas and MockUSDC for the registration fee. [ENS registration and test funds](https://docs.ens.domains/ensv2/tutorial-app-developers/) · [ENSv2 subnames](https://docs.ens.domains/ensv2/subnames/)
 2. Copy `.env.example` to `.env.local`. Set `DEMO_MODE=ens`, an HTTPS Sepolia RPC, the buyer and seller names, and the exact HTTPS seller endpoint to allowlist. Set each `*_MLDSA_KEY_PIN` to column one from `shasum -a 256 local-data/{buyer,seller}/ml-dsa65.pin`.
 3. Use `pnpm ens:sponsor records` to print the seller’s exact public values and both key fingerprints. On the seller’s Sepolia ENS resolver, publish the records below. Use the in-process seller identity under the configured name. The demo compares the endpoint and never fetches it. It uses the pinned public key to verify the ENS fingerprint. Use on-chain text records with the Sepolia Universal Resolver. [ENS resolution docs](https://docs.ens.domains/resolution/) · [Viem getEnsText](https://viem.sh/docs/ens/actions/getEnsText)
-4. Run `pnpm ens:sponsor verify` to check both names resolve and the seller’s six records match. Restart with the ENS configuration and run a purchase. The app requires the actual ENS records to match the provisioned pins and local payee. The dashboard still labels settlement as local Anvil.
+4. Run `pnpm ens:sponsor verify` to check both names resolve and the seller’s six records match. Restart with the ENS configuration and run a purchase. The app checks the published records against the provisioned pins and the existing Anvil payee record. ENS discovery works with Anvil or Hedera Testnet settlement. The Hedera quote binds the separately provisioned Hedera payee address.
 
 `pnpm ens:sponsor probe` checks the official ENS fixture. Treat its output as infrastructure evidence. `verify` requires the project names, HTTPS RPC, HTTPS seller endpoint, and both provisioned public-key fingerprints in `.env.local`. It gives the block and resolver address for the evidence record.
 
@@ -66,9 +66,32 @@ The launcher stores local key files, Anvil state, and the payment journal in `lo
 | `qhandshake.keyId` | Same seller fingerprint |
 | `qhandshake.payee` | Address in `local-data/anvil-payee.txt` |
 
-## Tachi Signet
+## Hedera Testnet
 
-The frozen contract requires a positive native EVM value. Tachi’s current Signet EVM rejects value-bearing calls, so native settlement is blocked. The project has no live Tachi contract address or payment evidence. A VTXO payment or token contract would require an explicit change to the settlement specification. [Tachi EVM docs](https://docs.tachibtc.com/evm/) · [ETHGlobal prize requirements](https://ethglobal.com/events/agenticmarkets/prizes)
+This mode uses a team-controlled simulated buyer and a separate seller account. A successful purchase transfers native testnet HBAR through `Settlement.sol` on chain `296`. The seller verifies the confirmed receipt and exact `PaymentSettled` event before sending the encrypted report. Verify available deployment and purchase evidence in [STATUS.md](STATUS.md).
+
+1. Run `pnpm hedera:testnet keys`. It prints the two public EVM addresses. The private signing keys stay in the gitignored `local-data/hedera-buyer.key` and `local-data/hedera-seller.key` files.
+2. Open the official faucet with **Testnet** selected. Paste the buyer’s public `0x` address in **Wallet address**, click **Receive 10 testnet HBAR**, and follow any verification prompt. Repeat for the seller if the faucet allows it. The portal currently advertises 10 testnet HBAR per day anonymously and up to 100 per day with a signed-in account. A funded Testnet account can also send native testnet HBAR to the generated aliases. The transfer creates an account for a new alias. [Hedera Testnet faucet](https://portal.hedera.com/faucet) · [Hedera account auto-creation](https://hedera.com/blog/how-to-create-an-hbar-token-faucet-for-metamask/)
+3. Run `pnpm hedera:testnet status`. Wait for both accounts to show `active` and check the buyer has enough testnet HBAR for deployment gas, the quote, and purchase gas. Run `forge build` and then `pnpm hedera:testnet deploy`. This verifies the Testnet deployment receipt and runtime code and saves the result to `local-data/hedera-deployment.json`. If the receipt is pending, rerun the same command to check the original transaction hash.
+4. Run `QH_SETTLEMENT=hedera pnpm dev`, or run `pnpm build` followed by `QH_SETTLEMENT=hedera pnpm start`. Set `DEMO_MODE=ens` to combine live Sepolia discovery with Hedera Testnet settlement. Run **Secure purchase** from the local dashboard and verify the HashScan transaction against the exported agreement. Impersonation and quote tampering should still stop before payment. [HashScan Testnet](https://hashscan.io/testnet)
+
+The fixed price defaults to `1000000` tinybars (0.01 testnet HBAR). The buyer’s quote cap defaults to `10000000` tinybars (0.1 testnet HBAR). Set `HEDERA_DEMO_PRICE_TINYBARS` and `HEDERA_DEMO_MAX_TINYBARS` in `.env.local` to change them. The signed `amountAtomic` and contract event amount use tinybars. Hashio accepts weibars for the transaction value, so the adapter multiplies the quoted amount by `10^10` before signing. [Hedera HIP-410](https://hips.hedera.com/hip/hip-410)
+
+### Smartest DeFi Agent demo
+
+Enable the optional decision step on an Apple silicon Mac with macOS 26, Apple Intelligence enabled, and Swift from the macOS 26 SDK. The model runs on-device and receives the decrypted synthetic market brief and a live SaucerSwap V1 quote. Install the helper and start the demo.
+
+```sh
+mkdir -p local-data
+swiftc scripts/market-decision.swift -o local-data/market-decision
+QH_SETTLEMENT=hedera QH_HEDERA_DEFI=1 DEMO_MODE=ens pnpm start --port 3117
+```
+
+After the research is delivered, click **Run DeFi agent**. The model chooses swap or hold and gives its reason. The execution policy fixes the route to HBAR → SAUCE on Hedera Testnet, the recipient to the buyer, the swap input to 0.02 HBAR, and the gas fee cap to 2.5 testnet HBAR. It checks price impact, sets a relative minimum output within 1% of the quote and a 90-second deadline, and reserves one swap per agreement before broadcast. The receipt must show a successful call and a SAUCE transfer to the buyer of at least the minimum. Use **Check swap receipt** when it is pending to read the original receipt. The browser shows the decision, guardrails, receipt, and explorer links. See [STATUS.md](STATUS.md) for the verified run. [Hedera SaucerSwap integration](https://github.com/hedera-dev/hak-saucerswap-plugin) · [Apple Foundation Models](https://developer.apple.com/documentation/foundationmodels)
+
+### Most Profitable Agent eligibility
+
+The team-funded run demonstrates the research sale and receipt verification. It does not qualify as external revenue. Eligibility requires the seller agent’s own Hedera account to earn at least one payment for work from an independent counterparty and pay for at least one of its own real inputs, such as data or compute. The buyer’s gas and faucet funding are outside the seller’s operating costs and revenue. The demo-period ledger must account for revenue, input costs, and resulting margin with HashScan transaction links. The prize also requires a public repo documenting setup, architecture, and the economic model, plus a video of at most five minutes showing the agent earning and spending. [ETHGlobal Hedera prize requirements](https://ethglobal.com/events/agenticmarkets/prizes)
 
 ## Security boundary
 

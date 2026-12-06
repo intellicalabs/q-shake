@@ -1,4 +1,5 @@
 export const modes = ['normal', 'intercept', 'impersonate', 'tamper'] as const;
+export type SettlementSource = 'anvil' | 'hedera';
 export type Mode = typeof modes[number];
 export const stages = ['resolving', 'authenticating', 'secured', 'quote_verified', 'paying', 'pending', 'paid', 'delivered', 'rejected', 'failed'] as const;
 export type Stage = typeof stages[number];
@@ -15,6 +16,19 @@ export type Payment = {
   blockNumber?: string;
 };
 export type Observation = { ciphertext: string; rejected: boolean };
+export type DefiResult = {
+  state: 'hold' | 'pending' | 'confirmed' | 'failed';
+  modelAction: 'swap' | 'hold';
+  reason: string;
+  guardrail?: string;
+  quoteBlock: string;
+  quotedOutput: string;
+  minOutput: string;
+  minOutputAtomic: string;
+  impactBps: number;
+  txHash?: string;
+  received?: string;
+};
 export type Snapshot = {
   id: string;
   mode: Mode;

@@ -115,3 +115,11 @@ test('withholds the report on an event with mismatched value', async () => {
   wrongAmount();
   await expect(executePurchase(input)).rejects.toThrow('PAYMENT_MISMATCH');
 });
+
+test('signs Hedera Testnet amounts explicitly as HBAR tinybars', async () => {
+  const { input } = setup();
+  input.policy = { ...input.policy, chainId: '296', amountAtomic: '1000000', budget: '2000000' };
+  const result = await executePurchase(input);
+  if (result.state !== 'delivered') throw new Error('Missing delivery');
+  expect(result.agreement.quote).toMatchObject({ asset: 'hbar', chainId: '296', amountAtomic: '1000000' });
+});

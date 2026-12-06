@@ -6,9 +6,10 @@ import {
   confirmChannels, destroyChannels, finishHandshake, respondToHandshake, startHandshake,
   type Agent, type ConsumeSession, type Peer,
 } from './handshake';
-import { agreementSchema, amount, parse, serviceDescription, serviceId, signedQuote, type Agreement, type Quote } from './schemas';
+import { agreementSchema, amount, HEDERA_TESTNET_CHAIN_ID, parse, serviceDescription, serviceId, signedQuote, type Agreement, type Quote } from './schemas';
 
 const report = 'Synthetic research briefing\n\nScope: private agent commerce.\n\nFinding: publish a salted agreement commitment and settlement metadata. Deliver the research through the authenticated encrypted channel.\n\nDataset: deterministic demonstration data.';
+const marketReport = 'Synthetic research briefing\n\nMarket: HBAR / SAUCE\n\nSignal: positive relative momentum for SAUCE in the synthetic sample. Risk: moderate. A small Testnet position is reasonable if a fresh public quote shows low price impact.\n\nDataset: deterministic demonstration data.';
 const quoteTtl = 120_000;
 export type ExpectedPayment = Pick<Payment, 'commitment' | 'chainId' | 'settlementContract' | 'payer' | 'payee' | 'amountAtomic'>;
 export type Policy = Omit<ExpectedPayment, 'commitment'> & { budget: string };
@@ -114,9 +115,10 @@ export async function executePurchase(options: PurchaseOptions): Promise<Deliver
     emit('secured', 'Both agents confirmed the encrypted channel and transcript.');
     const { sessionId, transcriptHash } = buyerChannel.send;
     const { budget, ...price } = policy;
+    const asset = price.chainId === HEDERA_TESTNET_CHAIN_ID ? 'hbar' : 'native';
     const terms = {
       ...price, version: VERSION, sessionId, buyerKeyId: pinnedBuyer.keyId, sellerKeyId: discovered.keyId,
-      serviceId, serviceDescriptionHash: sha256(serviceDescription), asset: 'native', transcriptHash,
+      serviceId, serviceDescriptionHash: sha256(serviceDescription), asset, transcriptHash,
     } as const;
     parse(amount, budget, 'BUDGET_INVALID');
     const quote: Quote = {
@@ -154,7 +156,7 @@ export async function executePurchase(options: PurchaseOptions): Promise<Deliver
         throw new Error('PAYMENT_MISMATCH');
       }
       emit('paid', 'Receipt and settlement event match the signed agreement.');
-      const delivery = seal(sellerChannel.send, 'delivery', { report });
+      const delivery = seal(sellerChannel.send, 'delivery', { report: payment.chainId === HEDERA_TESTNET_CHAIN_ID ? marketReport : report });
       const observation = mode === 'intercept' ? inspect(delivery) : undefined;
       const delivered = parse(z.strictObject({ report: z.string().min(1).max(4096) }),
         open(buyerChannel.receive, 'delivery', delivery), 'DELIVERY_INVALID');

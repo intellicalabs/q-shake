@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
+import { loadEnvFile } from 'node:process';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createPublicClient, createTestClient, createWalletClient, http, keccak256, parseEther } from 'viem';
@@ -38,6 +39,11 @@ async function ephemeralPort() {
 }
 
 preventRemoteBinding();
+try { loadEnvFile('.env.local'); } catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+}
+const settlement = process.env.QH_SETTLEMENT || 'anvil';
+if (!['anvil', 'hedera'].includes(settlement)) throw new Error('QH_SETTLEMENT must be anvil or hedera.');
 process.umask(0o077);
 await mkdir(directory, { recursive: true, mode: 0o700 });
 const lockPath = join(directory, 'demo.pid');
@@ -64,7 +70,42 @@ function stop() {
 }
 process.on('SIGINT', stop);
 process.on('SIGTERM', stop);
+function startNext(env) {
+  next = spawn('next', [command, ...args, '--hostname', '127.0.0.1'], {
+    stdio: 'inherit',
+    env: { ...process.env, ...env },
+  });
+  return new Promise((resolve) => {
+    next.once('close', resolve);
+    next.once('error', () => resolve(1));
+  });
+}
+
 try {
+  if (settlement === 'hedera') {
+    if (!await readOptional(join(directory, 'hedera-deployment.json'))) {
+      throw new Error('Run pnpm hedera:testnet deploy before starting the Testnet demo.');
+    }
+    console.info('Hedera Testnet settlement. Simulated buyer.');
+    if (!stopping) {
+      const code = await startNext({ QH_HEDERA_LOCAL: '1' });
+      if (!stopping && code !== 0) process.exitCode = code ?? 1;
+    }
+  } else {
+    await startAnvil();
+  }
+} catch (error) {
+  console.error(error.shortMessage ?? error.message);
+  process.exitCode = 1;
+  stop();
+  if (anvil && anvil.exitCode === null && anvil.signalCode === null) {
+    await new Promise((resolve) => anvil.once('close', resolve));
+  }
+} finally {
+  await unlink(lockPath);
+}
+
+async function startAnvil() {
   const compiled = spawnSync('forge', ['build'], { stdio: 'inherit' });
   if (compiled.status !== 0) throw new Error('Foundry could not compile Settlement.');
   const artifact = JSON.parse(await readFile('out/Settlement.sol/Settlement.json', 'utf8'));
@@ -120,13 +161,8 @@ try {
   if (!stopping) {
     await writeFile(join(directory, 'anvil-rpc.txt'), rpc, { mode: 0o600 });
     console.info('Local settlement on Anvil. Test balances only.');
-    next = spawn('next', [command, ...args, '--hostname', '127.0.0.1'], {
-      stdio: 'inherit',
-      env: { ...process.env, QH_ANVIL_RPC: rpc, QH_ANVIL_CONTRACT: contract, QH_ANVIL_CODE_HASH: codeHash, QH_ANVIL_PAYEE: payee },
-    });
-    const nextDone = new Promise((resolve) => {
-      next.once('close', resolve);
-      next.once('error', () => resolve(1));
+    const nextDone = startNext({
+      QH_ANVIL_RPC: rpc, QH_ANVIL_CONTRACT: contract, QH_ANVIL_CODE_HASH: codeHash, QH_ANVIL_PAYEE: payee,
     });
     const code = await Promise.race([nextDone, anvilDone]);
     if (!stopping && code !== 0) process.exitCode = code ?? 1;
@@ -135,13 +171,4 @@ try {
   } else {
     await anvilDone;
   }
-} catch (error) {
-  console.error(error.shortMessage ?? error.message);
-  process.exitCode = 1;
-  stop();
-  if (anvil && anvil.exitCode === null && anvil.signalCode === null) {
-    await new Promise((resolve) => anvil.once('close', resolve));
-  }
-} finally {
-  await unlink(lockPath);
 }
