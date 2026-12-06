@@ -3,9 +3,35 @@
 export type RedisCommand = (string | number)[];
 export type Redis = <T = unknown>(command: RedisCommand) => Promise<T>;
 
-export function upstash(env: NodeJS.ProcessEnv = process.env): Redis {
-  const url = env.KV_REST_API_URL ?? env.UPSTASH_REDIS_REST_URL;
-  const token = env.KV_REST_API_TOKEN ?? env.UPSTASH_REDIS_REST_TOKEN;
+/**
+ * Finds Upstash REST credentials under the names the Vercel integration may use: KV_REST_API_*,
+ * UPSTASH_REDIS_REST_*, either with a custom prefix, or derived from an Upstash rediss:// URL.
+ */
+export function upstashCredentials(env: Record<string, string | undefined> = process.env): { url: string; token: string } | undefined {
+  for (const [urlName, tokenName] of [['KV_REST_API_URL', 'KV_REST_API_TOKEN'], ['UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN']]) {
+    for (const name of Object.keys(env).sort()) {
+      if (name !== urlName && !name.endsWith(`_${urlName}`)) continue;
+      const url = env[name];
+      const token = env[name.slice(0, name.length - urlName.length) + tokenName];
+      if (url?.startsWith('https://') && token) return { url, token };
+    }
+  }
+  for (const name of Object.keys(env).sort()) {
+    if (!/(^|_)(REDIS_URL|KV_URL)$/.test(name)) continue;
+    try {
+      const parsed = new URL(env[name] ?? '');
+      if (parsed.protocol === 'rediss:' && parsed.hostname.endsWith('.upstash.io') && parsed.password) {
+        return { url: `https://${parsed.hostname}`, token: decodeURIComponent(parsed.password) };
+      }
+    } catch { /* Not a URL. */ }
+  }
+  return undefined;
+}
+
+export function upstash(env: Record<string, string | undefined> = process.env): Redis {
+  const credentials = upstashCredentials(env);
+  const url = credentials?.url;
+  const token = credentials?.token;
   return async <T>(command: RedisCommand) => {
     if (!url || !token) throw new Error('STORE_UNAVAILABLE');
     let body: { result?: T; error?: string };

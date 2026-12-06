@@ -96,3 +96,13 @@ describe('hosted run limits', () => {
     expect(await acquireRun(request('5.5.5.5'), 'run')).toEqual({ error: 'STORE_UNAVAILABLE' });
   });
 });
+
+describe('Upstash credential discovery', () => {
+  it('reads standard, prefixed and rediss:// forms', async () => {
+    const { upstashCredentials } = await import('../lib/store');
+    expect(upstashCredentials({ KV_REST_API_URL: 'https://a.upstash.io', KV_REST_API_TOKEN: 't1' })).toEqual({ url: 'https://a.upstash.io', token: 't1' });
+    expect(upstashCredentials({ STORAGE_KV_REST_API_URL: 'https://b.upstash.io', STORAGE_KV_REST_API_TOKEN: 't2' })).toEqual({ url: 'https://b.upstash.io', token: 't2' });
+    expect(upstashCredentials({ REDIS_URL: 'rediss://default:t3@c.upstash.io:6379' })).toEqual({ url: 'https://c.upstash.io', token: 't3' });
+    expect(upstashCredentials({ REDIS_URL: 'redis://default:x@redis-123.cloud.redislabs.com:6379' })).toBeUndefined();
+  });
+});
