@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
+import { LogoMark } from './logo';
 
 export type View = 'run' | 'result' | 'seller';
 
@@ -7,7 +8,7 @@ export type View = 'run' | 'result' | 'seller';
 export function TopBar({ active, status, tabs }: { active: View; status: string; tabs?: ReactNode }) {
   return (
     <header className="top-bar">
-      <Link href="/" className="brand"><span aria-hidden="true" className="mark">Q<span>/</span>H</span> Q-Handshake</Link>
+      <Link href="/" className="brand"><LogoMark size={32} /> Q-Handshake</Link>
       <nav className="nav-tabs" aria-label="Sections">
         {tabs ?? <>
           <Link className={active === 'run' ? 'nav-tab active' : 'nav-tab'} href="/">Run</Link>
