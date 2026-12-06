@@ -26,7 +26,6 @@ const readableError: Record<string, string> = {
   QUOTE_SIGNATURE_INVALID: 'Quote signature rejected the modified amount.',
   RUN_BUSY_OR_RATE_LIMITED: 'Another run is in progress or the run limit was reached. Try again in a minute.',
   STORE_UNAVAILABLE: 'The payment journal is unreachable, so no run was started.',
-  HOSTED_CONFIG_INVALID: 'The hosted deployment is missing settlement configuration.',
   HOSTED_AGENT_SEED_INVALID: 'The hosted deployment is missing agent identity configuration.',
   DELIVERY_SESSION_LOST: 'The payment is confirmed. Restart discarded the encrypted delivery session.',
   PAYMENT_STATUS_UNCONFIRMED: 'The original payment could not be confirmed. No transaction was resubmitted.',

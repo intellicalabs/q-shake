@@ -17,14 +17,24 @@ export function useStore(redis: Redis) {
   client = redis;
 }
 
+/** Reads an env value, tolerating surrounding whitespace and quotes pasted from a .env file. */
+function envValue(name: string) {
+  return (process.env[name] ?? '').trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+}
+
+/** Errors name the variable, never its value. */
+function required<T>(schema: z.ZodType<T>, name: string, value: string): T {
+  return parse(schema, value, `HOSTED_CONFIG_INVALID_${name}`);
+}
+
 export function hostedSecrets() {
-  const key = (process.env.HEDERA_BUYER_KEY ?? '').trim().replace(/^0x/i, '');
+  const key = envValue('HEDERA_BUYER_KEY').replace(/^0x/i, '');
   return {
-    buyerKey: parse(hex32, `0x${key}`, 'HOSTED_CONFIG_INVALID'),
-    sellerAddress: parse(address, process.env.HEDERA_SELLER_ADDRESS?.trim().toLowerCase(), 'HOSTED_CONFIG_INVALID'),
-    contract: parse(address, process.env.HEDERA_SETTLEMENT_CONTRACT?.trim().toLowerCase(), 'HOSTED_CONFIG_INVALID'),
-    runtimeCodeHash: parse(hex32, process.env.HEDERA_SETTLEMENT_CODE_HASH?.trim(), 'HOSTED_CONFIG_INVALID'),
-    ensPayee: parse(address, process.env.ENS_PAYEE_ADDRESS?.trim().toLowerCase(), 'HOSTED_CONFIG_INVALID'),
+    buyerKey: required(hex32, 'HEDERA_BUYER_KEY', `0x${key}`),
+    sellerAddress: required(address, 'HEDERA_SELLER_ADDRESS', envValue('HEDERA_SELLER_ADDRESS').toLowerCase()),
+    contract: required(address, 'HEDERA_SETTLEMENT_CONTRACT', envValue('HEDERA_SETTLEMENT_CONTRACT').toLowerCase()),
+    runtimeCodeHash: required(hex32, 'HEDERA_SETTLEMENT_CODE_HASH', envValue('HEDERA_SETTLEMENT_CODE_HASH').toLowerCase()),
+    ensPayee: required(address, 'ENS_PAYEE_ADDRESS', envValue('ENS_PAYEE_ADDRESS').toLowerCase()),
   };
 }
 

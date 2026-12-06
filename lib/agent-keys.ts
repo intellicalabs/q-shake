@@ -40,7 +40,7 @@ export function provisionAgent(root: string, role: 'buyer' | 'seller', name: str
 
 /** Hosted mode: rebuild a provisioned identity from its base64 seed in an env var. Writes nothing to disk. */
 export function agentFromSeed(seedBase64: string | undefined, name: string) {
-  const seed = Buffer.from(seedBase64?.trim() ?? '', 'base64');
+  const seed = Buffer.from((seedBase64 ?? '').trim().replace(/^(['"])(.*)\1$/, '$2').trim(), 'base64');
   if (seed.length !== 32) {
     seed.fill(0);
     throw new Error('HOSTED_AGENT_SEED_INVALID');
