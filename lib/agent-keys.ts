@@ -37,3 +37,15 @@ export function provisionAgent(root: string, role: 'buyer' | 'seller', name: str
   }
   return { agent: { name, ...agent }, pin: readFileSync(pinPath) };
 }
+
+/** Hosted mode: rebuild a provisioned identity from its base64 seed in an env var. Writes nothing to disk. */
+export function agentFromSeed(seedBase64: string | undefined, name: string) {
+  const seed = Buffer.from(seedBase64?.trim() ?? '', 'base64');
+  if (seed.length !== 32) {
+    seed.fill(0);
+    throw new Error('HOSTED_AGENT_SEED_INVALID');
+  }
+  let agent: ReturnType<typeof identity>;
+  try { agent = identity(seed); } finally { seed.fill(0); }
+  return { agent: { name, ...agent }, pin: Buffer.from(agent.publicKey) };
+}

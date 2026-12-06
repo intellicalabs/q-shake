@@ -64,13 +64,13 @@ beforeEach(() => {
       case 'eth_sendRawTransaction': {
         const raw = params[0] as Hex;
         const hash = keccak256(raw);
-        expect(ledger.hashFor(commitment)).toBe(hash);
+        expect(await ledger.hashFor(commitment)).toBe(hash);
         sent.push(raw);
         if (dropSubmission) throw new Error('connection dropped');
         return reply(hash);
       }
       case 'eth_getTransactionReceipt': {
-        expect(params).toEqual([ledger.hashFor(commitment)]);
+        expect(params).toEqual([await ledger.hashFor(commitment)]);
         return reply(result);
       }
       default: throw new Error(`Unexpected RPC method ${method}`);
@@ -90,7 +90,7 @@ function adapter(settlementPolicy = policy) {
 async function submit() {
   const settlement = adapter();
   await settlement.submit(expected, quoteId, Date.now() + 10_000);
-  const hash = ledger.hashFor(commitment);
+  const hash = await ledger.hashFor(commitment);
   if (!hash) throw new Error('Hedera transaction was not reserved');
   return { settlement, hash };
 }
@@ -160,13 +160,13 @@ describe('Hedera Testnet settlement', () => {
   ])('withholds submission on unsafe %s data', async (method, response, error) => {
     responseOverrides.set(method, response);
     await expect(adapter().submit(expected, quoteId, Date.now() + 10_000)).rejects.toThrow(error);
-    expect(ledger.hashFor(commitment)).toBeUndefined();
+    expect(await ledger.hashFor(commitment)).toBeUndefined();
     expect(methods).not.toContain('eth_sendRawTransaction');
   });
 
   it('rejects an expired quote without reserving funds', async () => {
     await expect(adapter().submit(expected, quoteId, Date.now() - 1)).rejects.toThrow('QUOTE_EXPIRED');
-    expect(ledger.hashFor(commitment)).toBeUndefined();
+    expect(await ledger.hashFor(commitment)).toBeUndefined();
     expect(methods).toEqual([]);
   });
 

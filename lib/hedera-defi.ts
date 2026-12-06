@@ -1,14 +1,12 @@
-import { spawn } from 'node:child_process';
-import { join } from 'node:path';
 import {
   createPublicClient, createWalletClient, decodeEventLog, encodeFunctionData, formatUnits, http, keccak256,
   parseAbi, toHex, TransactionReceiptNotFoundError, type Address, type Hex,
 } from 'viem';
 import { hederaTestnet } from 'viem/chains';
 import { privateKeyToAccount } from 'viem/accounts';
-import { z } from 'zod';
 import type { DefiResult } from './demo-types';
-import { Ledger } from './ledger';
+import type { DecisionModel } from './decision';
+import type { Journal } from './ledger';
 
 const router = toHex(19264, { size: 20 });
 const sauce = toHex(1183558, { size: 20 });
@@ -23,33 +21,8 @@ const abi = parseAbi([
   'function swapExactETHForTokens(uint256 amountOutMin, address[] path, address to, uint256 deadline) payable returns (uint256[] amounts)',
   'event Transfer(address indexed from, address indexed to, uint256 value)',
 ]);
-const decisionSchema = z.strictObject({ shouldSwap: z.boolean(), reason: z.string().trim().min(1).max(260) });
 const transport = http(undefined, { timeout: 7_000, retryCount: 0 });
 const client = createPublicClient({ chain: hederaTestnet, transport });
-
-function modelDecision(directory: string, prompt: string) {
-  return new Promise<z.infer<typeof decisionSchema>>((resolve, reject) => {
-    const model = spawn(join(directory, 'market-decision'), [], {
-      stdio: ['pipe', 'pipe', 'ignore'], timeout: 45_000,
-    });
-    let output = '';
-    const failed = () => reject(new Error('DEFI_MODEL_UNAVAILABLE'));
-    model.on('error', failed);
-    model.stdin.on('error', failed);
-    model.stdout.setEncoding('utf8').on('data', (chunk) => {
-      output += chunk;
-      if (output.length > 4096) model.kill();
-    });
-    model.on('close', (code) => {
-      if (code !== 0) return failed();
-      try {
-        const json = output.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1');
-        resolve(decisionSchema.parse(JSON.parse(json)));
-      } catch { failed(); }
-    });
-    model.stdin.end(prompt);
-  });
-}
 
 async function quote(input: bigint, blockNumber: bigint) {
   const [quotedInput, output] = await client.readContract({
@@ -81,11 +54,12 @@ async function observe(hash: Hex, account: Address, minOutput: bigint, decision:
 }
 
 export async function evaluateHederaDefi(input: {
-  directory: string; key: Hex; runId: string; commitment: Hex; report: string; previous?: DefiResult;
+  key: Hex; runId: string; commitment: Hex; report: string; previous?: DefiResult;
+  model: DecisionModel; journal: Journal;
 }): Promise<DefiResult> {
   const account = privateKeyToAccount(input.key);
-  const ledger = new Ledger(join(input.directory, 'hedera-swaps'));
-  const existing = ledger.hashFor(input.commitment);
+  const ledger = input.journal;
+  const existing = await ledger.hashFor(input.commitment);
   if (existing) {
     if (!input.previous) throw new Error('DEFI_ALREADY_RESERVED');
     const minimum = BigInt(input.previous.minOutputAtomic);
@@ -98,7 +72,7 @@ export async function evaluateHederaDefi(input: {
   const twiceHalf = halfOutput * 2n;
   const impactBps = output < twiceHalf ? Number((twiceHalf - output) * 10_000n / twiceHalf) : 0;
   const minimum = (output * 99n + 99n) / 100n;
-  const decision = await modelDecision(input.directory, JSON.stringify({
+  const decision = await input.model.decide(JSON.stringify({
     report: input.report,
     quote: {
       network: 'Hedera Testnet', venue: 'SaucerSwap V1', block: block.toString(), spendHbar: '0.02',
@@ -106,7 +80,7 @@ export async function evaluateHederaDefi(input: {
     },
   }));
   const result: DefiResult = {
-    state: 'hold', modelAction: decision.shouldSwap ? 'swap' : 'hold', reason: decision.reason,
+    state: 'hold', model: input.model.label, modelAction: decision.shouldSwap ? 'swap' : 'hold', reason: decision.reason,
     quotedOutput: formatUnits(output, outputDecimals), minOutput: formatUnits(minimum, outputDecimals),
     minOutputAtomic: minimum.toString(), quoteBlock: block.toString(), impactBps,
   };
@@ -130,7 +104,7 @@ export async function evaluateHederaDefi(input: {
     type: 'legacy', chainId: hederaTestnet.id, nonce, gas, gasPrice, to: router, value: spendWeibars, data,
   });
   const hash = keccak256(serializedTransaction);
-  ledger.reserve(input.runId, input.commitment, hash);
+  await ledger.reserve(input.runId, input.commitment, hash);
   const wallet = createWalletClient({ account, chain: hederaTestnet, transport });
   try {
     await wallet.sendRawTransaction({ serializedTransaction });

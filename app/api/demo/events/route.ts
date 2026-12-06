@@ -1,12 +1,15 @@
-import { json, localOnly, privateHeaders, requestedRun } from '../../../../lib/demo-http';
+import { allowed, json, privateHeaders, requestedRun } from '../../../../lib/demo-http';
+import { hosted } from '../../../../lib/hosted';
 import { terminal } from '../../../../lib/demo-server';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-export function GET(request: Request) {
-  if (!localOnly(request)) return json({ error: 'LOCAL_OPERATOR_REQUIRED' }, 403);
-  const run = requestedRun(request);
+export async function GET(request: Request) {
+  if (!allowed(request)) return json({ error: 'LOCAL_OPERATOR_REQUIRED' }, 403);
+  // Hosted runs stream their events from the POST that started them.
+  if (hosted()) return json({ error: 'USE_RUN_STREAM' }, 404);
+  const run = await requestedRun(request);
   if (!run) return json({ error: 'RUN_NOT_FOUND' }, 404);
 
   const last = request.headers.get('last-event-id');

@@ -24,7 +24,10 @@ const terminal = (state?: Stage) => state === 'delivered' || state === 'rejected
 const readableError: Record<string, string> = {
   SELLER_SIGNATURE_INVALID: 'Pinned seller key rejected the replacement signature.',
   QUOTE_SIGNATURE_INVALID: 'Quote signature rejected the modified amount.',
-  RUN_BUSY_OR_RATE_LIMITED: 'A run is active or cooling down. Try again in a moment.',
+  RUN_BUSY_OR_RATE_LIMITED: 'Another run is in progress or the run limit was reached. Try again in a minute.',
+  STORE_UNAVAILABLE: 'The payment journal is unreachable, so no run was started.',
+  HOSTED_CONFIG_INVALID: 'The hosted deployment is missing settlement configuration.',
+  HOSTED_AGENT_SEED_INVALID: 'The hosted deployment is missing agent identity configuration.',
   DELIVERY_SESSION_LOST: 'The payment is confirmed. Restart discarded the encrypted delivery session.',
   PAYMENT_STATUS_UNCONFIRMED: 'The original payment could not be confirmed. No transaction was resubmitted.',
   PAYMENT_SUBMISSION_REJECTED: 'The settlement network rejected the transaction.',
@@ -62,7 +65,7 @@ function CipherDump({ text }: { text: string }) {
   );
 }
 
-export default function Dashboard(props: { buyerName: string; sellerName: string; identitySource: 'local' | 'ens'; settlementSource: SettlementSource; defiEnabled: boolean; initialView?: 'run' | 'result' }) {
+export default function Dashboard(props: { buyerName: string; sellerName: string; identitySource: 'local' | 'ens'; settlementSource: SettlementSource; defiEnabled: boolean; decisionModel: string; initialView?: 'run' | 'result' }) {
   const [view, setView] = useState<'run' | 'result'>(props.initialView ?? 'run');
   const [mode, setMode] = useState<Mode>('normal');
   const [runId, setRunId] = useState<string>();
@@ -74,6 +77,7 @@ export default function Dashboard(props: { buyerName: string; sellerName: string
   const [defi, setDefi] = useState<DefiResult>();
   const [deciding, setDeciding] = useState(false);
   const [defiError, setDefiError] = useState('');
+  const [streamed, setStreamed] = useState(false);
   const state = snapshot?.state && terminal(snapshot.state) ? snapshot.state : events.at(-1)?.stage ?? snapshot?.state;
   const active = loading || Boolean(runId && !terminal(state));
   const error = networkError || snapshot?.error;
@@ -91,7 +95,7 @@ export default function Dashboard(props: { buyerName: string; sellerName: string
   }
 
   useEffect(() => {
-    if (!runId) return;
+    if (!runId || streamed) return;
     const query = new URLSearchParams({ runId });
     const cancel = new AbortController();
     const stream = new EventSource(`/api/demo/events?${query}`);
@@ -127,7 +131,7 @@ export default function Dashboard(props: { buyerName: string; sellerName: string
     });
     stream.onerror = () => { void refresh(); };
     return () => { cancel.abort(); stream.close(); };
-  }, [runId]);
+  }, [runId, streamed]);
 
   function reset() {
     setRunId(undefined);
@@ -137,6 +141,52 @@ export default function Dashboard(props: { buyerName: string; sellerName: string
     setCopyState(false);
     setDefi(undefined);
     setDefiError('');
+    setStreamed(false);
+  }
+
+  // Hosted runs stream progress in the POST response; the saved snapshot is read once at the end.
+  async function readRunStream(body: ReadableStream<Uint8Array>) {
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let id = '';
+    let finished = false;
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let boundary;
+        while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+          const block = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          const name = /^event: (.+)$/m.exec(block)?.[1];
+          const data = /^data: (.+)$/m.exec(block)?.[1];
+          if (!name || !data) continue;
+          if (name === 'started') {
+            id = (JSON.parse(data) as { runId: string }).runId;
+            setRunId(id);
+          } else if (name === 'progress') {
+            const event = JSON.parse(data) as DemoEvent;
+            setEvents((previous) => previous.some((item) => item.id === event.id) ? previous : [...previous, event]);
+          } else {
+            finished = true;
+          }
+        }
+      }
+    } catch { /* Fall through to the saved snapshot. */ }
+    if (!id) throw new Error('Could not start the demo.');
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const response = await fetch(`/api/demo/status?${new URLSearchParams({ runId: id })}`, { cache: 'no-store' });
+      if (response.ok) {
+        const next = await response.json() as Snapshot;
+        setSnapshot(next);
+        setEvents(next.events);
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, finished ? 500 : 3_000));
+    }
+    setNetworkError('Connection lost before the result was saved. Refresh in a minute; the payment journal prevents any second payment.');
   }
 
   async function run() {
@@ -146,6 +196,11 @@ export default function Dashboard(props: { buyerName: string; sellerName: string
       const response = await fetch('/api/demo/run', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode }),
       });
+      if (response.ok && response.body && response.headers.get('content-type')?.startsWith('text/event-stream')) {
+        setStreamed(true);
+        await readRunStream(response.body);
+        return;
+      }
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
       setRunId(data.runId);
@@ -283,7 +338,7 @@ export default function Dashboard(props: { buyerName: string; sellerName: string
                 {!defi ? (
                   <div>
                     <p className="muted" style={{ maxWidth: '62ch', margin: '0 0 24px' }}>
-                      Apple’s on-device model combines the purchased report with a live SaucerSwap quote. Testnet only, capped at 0.02 HBAR plus gas.
+                      {props.decisionModel} combines the purchased report with a live SaucerSwap quote. Testnet only, capped at 0.02 HBAR plus gas.
                     </p>
                     <button className="btn-primary" disabled={state !== 'delivered' || deciding} onClick={requestDecision}>
                       {deciding ? 'Evaluating quote and receipt…' : 'Run DeFi agent'}
@@ -299,6 +354,7 @@ export default function Dashboard(props: { buyerName: string; sellerName: string
                       <div className="label trade-meta">
                         {defi.received ? `quoted ${defi.quotedOutput} · ` : ''}min {defi.minOutput} SAUCE · impact {defi.impactBps} bps · quote block {defi.quoteBlock}
                       </div>
+                      <div className="label trade-meta">Decided by {defi.model ?? props.decisionModel}</div>
                       <blockquote className="reason">{defi.reason}</blockquote>
                       <p className={`guard outcome ${defi.state === 'confirmed' ? 'ok' : defi.state === 'failed' ? 'fail' : defi.state === 'pending' ? 'pending' : ''}`}>
                         {defi.state === 'confirmed' ? 'Swap confirmed on Hedera Testnet.' : defi.state === 'pending'

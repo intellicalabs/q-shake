@@ -13,6 +13,19 @@
 
 ## Latest changes (2026-12-06)
 
+- Added hosted mode (`QH_HOSTED=1`) for the public Vercel site:
+  - Secrets come from env vars, and Upstash Redis holds the journals, saved runs and rate limits.
+  - Claude Opus 5.5 makes the swap-or-hold decision with server-side refusal fallbacks.
+  - Purchases stream their progress back in the same request.
+  - The site is open to everyone, with one run at a time, 6 runs per visitor per hour and a daily cap.
+- `pnpm test` passed 41 tests, including the Claude decision, Redis journal and run-limit tests.
+- A local hosted-mode check used a production build, the env-style secrets and an Upstash-compatible REST stand-in. The check:
+  - resolved live ENS and matched the pinned keys;
+  - rejected quote tampering (`QUOTE_SIGNATURE_INVALID`) and impersonation (`SELLER_SIGNATURE_INVALID`) before payment;
+  - read saved runs back and released the lock;
+  - refused cross-origin requests.
+- No paid hosted run has been made yet.
+
 - Removed local Anvil settlement. The launcher, server and dashboard settle on Hedera Testnet only and refuse any other `QH_SETTLEMENT` value. Deleted `lib/anvil.ts` and the Anvil-only `scripts/smoke.mjs` (`pnpm test:smoke`). ENS discovery still checks the published `qhandshake.payee` record stored in `local-data/anvil-payee.txt`. The Anvil evidence below is historical.
 - Redesigned the UI as a clean terminal across three views: Run (`/`), Result (`/?view=result`) and the public Seller page (`/seller`). Run and Result share client state, so switching views keeps the active run. Design source: `.superdesign/design-system.md`.
 - `pnpm lint`, `pnpm typecheck` and `pnpm test` (30 tests) passed after both changes. No purchase has been run through the redesigned UI yet.

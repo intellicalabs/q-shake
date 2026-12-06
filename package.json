@@ -19,6 +19,7 @@
     "hedera:testnet": "node --env-file-if-exists=.env.local scripts/hedera-testnet.mjs"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "1.17.0",
     "@noble/post-quantum": "0.7.1",
     "canonicalize": "5.1.0",
     "next": "16.5.0",

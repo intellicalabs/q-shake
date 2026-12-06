@@ -4,7 +4,7 @@ import {
 } from 'viem';
 import { hederaTestnet } from 'viem/chains';
 import { privateKeyToAccount } from 'viem/accounts';
-import type { Ledger, Recovery } from './ledger';
+import type { Journal, Recovery } from './ledger';
 import type { ExpectedPayment, Policy, Settlement } from './purchase';
 import { address, amount } from './schemas';
 
@@ -20,7 +20,7 @@ const bytes32 = /^0x[0-9a-f]{64}$/;
 const maximumTinybars = (1n << 63n) - 1n;
 
 export function hederaSettlement(config: {
-  key: Hex; policy: Policy; runtimeCodeHash: Hex; ledger: Ledger; run?: Omit<Recovery, 'payment'>;
+  key: Hex; policy: Policy; runtimeCodeHash: Hex; ledger: Journal; run?: Omit<Recovery, 'payment'>;
 }): Settlement {
   const { policy, ledger } = config;
   const account = privateKeyToAccount(config.key);
@@ -61,7 +61,7 @@ export function hederaSettlement(config: {
       assertPolicy(expected);
       assertUnexpired(expiresAt);
       const commitment = expected.commitment as Hex;
-      if (ledger.hashFor(commitment)) throw new Error('PAYMENT_ALREADY_RESERVED');
+      if (await ledger.hashFor(commitment)) throw new Error('PAYMENT_ALREADY_RESERVED');
       await verifyNetwork();
       // Hashio accepts weibars. The EVM executes the call and emits msg.value in tinybars.
       const value = tinybars * weibarsPerTinybar;
@@ -80,7 +80,7 @@ export function hederaSettlement(config: {
       });
       const hash = keccak256(serializedTransaction);
       assertUnexpired(expiresAt);
-      ledger.reserve(quoteId, commitment, hash, config.run && { ...config.run, payment: expected });
+      await ledger.reserve(quoteId, commitment, hash, config.run && { ...config.run, payment: expected });
       // Reconcile by the reserved hash after any uncertain response. Never sign a replacement.
       try {
         await wallet.sendRawTransaction({ serializedTransaction });
@@ -89,7 +89,7 @@ export function hederaSettlement(config: {
 
     async receipt(expected) {
       assertPolicy(expected);
-      const hash = ledger.hashFor(expected.commitment);
+      const hash = await ledger.hashFor(expected.commitment);
       if (!hash) throw new Error('PAYMENT_NOT_RESERVED');
       try {
         await verifyNetwork();

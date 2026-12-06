@@ -4,20 +4,22 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { privateKeyToAccount } from 'viem/accounts';
 import { normalize } from 'viem/ens';
 import { z } from 'zod';
-import { provisionAgent } from './agent-keys';
+import { agentFromSeed, provisionAgent } from './agent-keys';
 import { randomId, sha256 } from './crypto';
 import type { DefiResult, Mode, SettlementSource, Snapshot, Stage } from './demo-types';
 import { ensDiscovery } from './ens';
 import { sessionTtl } from './handshake';
-import { Ledger, type Recovery } from './ledger';
+import { Ledger, RedisLedger, type Journal, type Recovery } from './ledger';
 import { executePurchase } from './purchase';
 import { address, HEDERA_TESTNET_CHAIN_ID, name, parse, type Agreement } from './schemas';
 import { hederaSettlement } from './hedera';
 import { evaluateHederaDefi } from './hedera-defi';
+import { appleDecision, claudeDecision } from './decision';
+import { hosted, hostedSecrets, loadRun, saveRun, store } from './hosted';
 
 const data = join(process.cwd(), 'local-data');
 const hex = z.custom<`0x${string}`>((value) => typeof value === 'string' && /^0x[0-9a-fA-F]{64}$/.test(value));
-type Run = { snapshot: Snapshot; agreement?: Agreement; defi?: DefiResult; started: number };
+export type Run = { snapshot: Snapshot; agreement?: Agreement; defi?: DefiResult; started: number };
 const shared = globalThis as typeof globalThis & { qHandshakeDemo?: ReturnType<typeof createState> };
 function createState() {
   return { runs: new Map<string, Run>(), replay: new Map<string, number>(), active: false, lastRun: 0 };
@@ -33,31 +35,42 @@ export function publicConfig() {
   return {
     identitySource,
     settlementSource: settlementSource(),
-    defiEnabled: process.env.QH_HEDERA_LOCAL === '1' && process.env.QH_HEDERA_DEFI === '1',
+    defiEnabled: (process.env.QH_HEDERA_LOCAL === '1' || hosted()) && process.env.QH_HEDERA_DEFI === '1',
+    decisionModel: hosted() ? 'Claude Opus 5.5' : 'Apple on-device model',
     buyerName: identitySource === 'ens' ? process.env.ENS_BUYER_NAME || 'Buyer' : 'buyer.local',
     sellerName: identitySource === 'ens' ? process.env.ENS_SELLER_NAME || 'Seller' : 'seller.local',
   } as const;
 }
 
-function paymentLedger() {
-  return new Ledger(join(data, `${settlementSource()}-payments`));
+function paymentLedger(): Journal {
+  return hosted() ? new RedisLedger(store(), 'qh:hedera-payments') : new Ledger(join(data, `${settlementSource()}-payments`));
+}
+
+function swapJournal(): Journal {
+  return hosted() ? new RedisLedger(store(), 'qh:hedera-swaps') : new Ledger(join(data, 'hedera-swaps'));
 }
 
 function hederaKey(role: 'buyer' | 'seller') {
+  if (hosted()) {
+    if (role === 'seller') throw new Error('HOSTED_SELLER_KEY_UNUSED');
+    return hostedSecrets().buyerKey;
+  }
   const raw = readFileSync(join(data, `hedera-${role}.key`), 'utf8').trim().replace(/^0x/i, '');
   return parse(hex, `0x${raw}`, 'HEDERA_SIGNER_INVALID');
 }
 
 function hederaPaymentConfig(run?: Omit<Recovery, 'payment'>) {
-  const deployment = parse(z.object({ address, runtimeCodeHash: hex }),
-    JSON.parse(readFileSync(join(data, 'hedera-deployment.json'), 'utf8')), 'HEDERA_DEPLOYMENT_INVALID');
+  const deployment = hosted()
+    ? { address: hostedSecrets().contract, runtimeCodeHash: hostedSecrets().runtimeCodeHash }
+    : parse(z.object({ address, runtimeCodeHash: hex }),
+      JSON.parse(readFileSync(join(data, 'hedera-deployment.json'), 'utf8')), 'HEDERA_DEPLOYMENT_INVALID');
   const key = hederaKey('buyer');
   const tinybars = z.string().refine((value) => /^[1-9][0-9]{0,18}$/.test(value) && BigInt(value) <= (1n << 63n) - 1n);
   const policy = {
     chainId: HEDERA_TESTNET_CHAIN_ID,
     settlementContract: deployment.address,
     payer: privateKeyToAccount(key).address.toLowerCase(),
-    payee: privateKeyToAccount(hederaKey('seller')).address.toLowerCase(),
+    payee: hosted() ? hostedSecrets().sellerAddress : privateKeyToAccount(hederaKey('seller')).address.toLowerCase(),
     amountAtomic: parse(tinybars, process.env.HEDERA_DEMO_PRICE_TINYBARS || '1000000', 'HEDERA_PRICE_INVALID'),
     budget: parse(tinybars, process.env.HEDERA_DEMO_MAX_TINYBARS || '10000000', 'HEDERA_BUDGET_INVALID'),
   };
@@ -78,8 +91,8 @@ function configuration(run: Omit<Recovery, 'payment'>) {
   const sellerName = mode === 'ens' ? requiredName(process.env.ENS_SELLER_NAME) : info.sellerName;
   if (buyerName === sellerName) throw new Error('IDENTITIES_MUST_DIFFER');
 
-  const buyer = provisionAgent(data, 'buyer', buyerName);
-  const seller = provisionAgent(data, 'seller', sellerName);
+  const buyer = hosted() ? agentFromSeed(process.env.BUYER_MLDSA_SEED, buyerName) : provisionAgent(data, 'buyer', buyerName);
+  const seller = hosted() ? agentFromSeed(process.env.SELLER_MLDSA_SEED, sellerName) : provisionAgent(data, 'seller', sellerName);
   if (mode === 'ens' && (sha256(buyer.pin) !== process.env.BUYER_MLDSA_KEY_PIN ||
       sha256(seller.pin) !== process.env.SELLER_MLDSA_KEY_PIN)) throw new Error('ENS_PIN_CONFIG_MISMATCH');
   const { policy, settlement } = paymentConfig(run);
@@ -87,7 +100,8 @@ function configuration(run: Omit<Recovery, 'payment'>) {
   const ens = mode === 'ens' ? ensDiscovery({
     rpc: process.env.ENS_RPC_URL ?? '', endpoint: process.env.ENS_SELLER_ENDPOINT ?? '', seller: peer,
     // The published qhandshake.payee record. The file name predates Hedera-only settlement.
-    payee: parse(address, readFileSync(join(data, 'anvil-payee.txt'), 'utf8').trim(), 'ENS_PAYEE_INVALID'),
+    payee: hosted() ? hostedSecrets().ensPayee
+      : parse(address, readFileSync(join(data, 'anvil-payee.txt'), 'utf8').trim(), 'ENS_PAYEE_INVALID'),
   }) : undefined;
   // ENS authenticates the seller profile. The quote separately binds the operator-pinned Testnet recipient.
   const discover = async () => ({ ...(ens ? await ens() : peer), payee: policy.payee });
@@ -115,18 +129,18 @@ function safeError(error: unknown) {
   return error instanceof Error && /^[A-Z][A-Z0-9_]{3,60}$/.test(error.message) ? error.message : 'DEMO_RUNTIME_FAILED';
 }
 
-function finish(id: string) {
+async function finish(id: string) {
   // The original quote and commitment reservations outlive this recovery index.
-  try { paymentLedger().finish(id); } catch { /* Next startup can reconcile the original hash again. */ }
+  try { await paymentLedger().finish(id); } catch { /* Next startup can reconcile the original hash again. */ }
 }
 
 function resumeUnfinished() {
-  if (state.active || process.env.QH_HEDERA_LOCAL !== '1') return;
-  const unfinished = paymentLedger().unfinishedRuns();
-  if (unfinished.length === 0) return;
+  // Hosted runs reconcile inside their own request; the journal still blocks any second payment.
+  if (state.active || process.env.QH_HEDERA_LOCAL !== '1' || hosted()) return;
   state.active = true;
   void (async () => {
     try {
+      const unfinished = await paymentLedger().unfinishedRuns();
       for (const entry of unfinished) {
         const { runId: id, mode, identitySource, payment, hash, sessionExpiry } = entry;
         const run: Run = {
@@ -160,7 +174,7 @@ function resumeUnfinished() {
         }
         run.snapshot.error = error;
         record(run, 'failed', error);
-        finish(id);
+        await finish(id);
       }
     } finally {
       state.active = false;
@@ -173,20 +187,26 @@ export function getRun(id: string) {
   return state.runs.get(id);
 }
 
+export async function findRun(id: string): Promise<Run | undefined> {
+  return hosted() ? loadRun<Run>(id) : getRun(id);
+}
+
 export async function runDefi(id: string) {
-  const run = state.runs.get(id);
+  const run = await findRun(id);
   const { payment, report } = run?.snapshot ?? {};
   if (!publicConfig().defiEnabled || settlementSource() !== 'hedera' ||
       run?.snapshot.state !== 'delivered' || payment?.chainId !== HEDERA_TESTNET_CHAIN_ID ||
       !payment.txHash || !report) throw new Error('DEFI_DELIVERED_REPORT_REQUIRED');
   if (run.defi && run.defi.state !== 'pending') return run.defi;
-  if (state.active) throw new Error('DEFI_RUN_BUSY');
+  if (!hosted() && state.active) throw new Error('DEFI_RUN_BUSY');
   state.active = true;
   try {
     run.defi = await evaluateHederaDefi({
-      directory: data, key: hederaKey('buyer'), runId: id,
+      key: hederaKey('buyer'), runId: id,
       commitment: parse(hex, payment.commitment, 'DEFI_COMMITMENT_INVALID'), report, previous: run.defi,
+      model: hosted() ? claudeDecision() : appleDecision(data), journal: swapJournal(),
     });
+    if (hosted()) await saveRun(id, run);
     return run.defi;
   } catch (error) {
     const code = safeError(error);
@@ -196,48 +216,66 @@ export async function runDefi(id: string) {
   }
 }
 
+function newRun(mode: Mode, now: number): Run {
+  return {
+    started: now, snapshot: {
+      id: randomId(), mode, state: 'resolving', events: [], hasAgreement: false, identitySource: publicConfig().identitySource,
+    },
+  };
+}
+
+/** Runs one purchase to a terminal state, recording events on the run as they happen. */
+async function runPurchase(run: Run) {
+  const { id, mode } = run.snapshot;
+  const emit = (stage: Stage, message: string) => record(run, stage, message);
+  let dispose: (() => void) | undefined;
+  let options: ReturnType<typeof configuration> | undefined;
+  try {
+    options = configuration({ runId: id, mode, identitySource: run.snapshot.identitySource, sessionExpiry: run.started + sessionTtl });
+    let result = await executePurchase({ ...options, mode, consumeSession, emit });
+    while (result.state === 'pending') {
+      dispose = result.dispose;
+      run.snapshot.payment = result.payment;
+      await delay(1_000);
+      result = await result.reconcile();
+    }
+    run.agreement = result.agreement;
+    Object.assign(run.snapshot, { payment: result.payment, report: result.report, observation: result.observation, hasAgreement: true });
+  } catch (error) {
+    const message = safeError(error);
+    const rejection = /SIGNATURE_INVALID|PIN_MISMATCH|TRANSCRIPT_MISMATCH|QUOTE_|BUDGET_EXCEEDED|DISCOVERY_MISMATCH|SESSION_REPLAY/.test(message);
+    run.snapshot.error = message;
+    emit(rejection ? 'rejected' : 'failed', message);
+  } finally {
+    dispose?.();
+    options?.buyer.secretKey.fill(0);
+    options?.seller.secretKey.fill(0);
+    await finish(id);
+  }
+}
+
 export function startRun(mode: Mode) {
   resumeUnfinished();
   const now = Date.now();
   if (state.active || now - state.lastRun < 1_000) return undefined;
   state.lastRun = now;
   state.active = true;
-  const id = randomId();
-  const run: Run = {
-    started: now, snapshot: {
-      id, mode, state: 'resolving', events: [], hasAgreement: false, identitySource: publicConfig().identitySource,
-    },
-  };
+  const run = newRun(mode, now);
+  const id = run.snapshot.id;
   state.runs.set(id, run);
   if (state.runs.size > 24) state.runs.delete(state.runs.keys().next().value!);
-  const emit = (stage: Stage, message: string) => record(run, stage, message);
-
   queueMicrotask(async () => {
-    let dispose: (() => void) | undefined;
-    let options: ReturnType<typeof configuration> | undefined;
-    try {
-      options = configuration({ runId: id, mode, identitySource: run.snapshot.identitySource, sessionExpiry: now + sessionTtl });
-      let result = await executePurchase({ ...options, mode, consumeSession, emit });
-      while (result.state === 'pending') {
-        dispose = result.dispose;
-        run.snapshot.payment = result.payment;
-        await delay(1_000);
-        result = await result.reconcile();
-      }
-      run.agreement = result.agreement;
-      Object.assign(run.snapshot, { payment: result.payment, report: result.report, observation: result.observation, hasAgreement: true });
-    } catch (error) {
-      const message = safeError(error);
-      const rejection = /SIGNATURE_INVALID|PIN_MISMATCH|TRANSCRIPT_MISMATCH|QUOTE_|BUDGET_EXCEEDED|DISCOVERY_MISMATCH|SESSION_REPLAY/.test(message);
-      run.snapshot.error = message;
-      emit(rejection ? 'rejected' : 'failed', message);
-    } finally {
-      dispose?.();
-      options?.buyer.secretKey.fill(0);
-      options?.seller.secretKey.fill(0);
-      finish(id);
-      state.active = false;
-    }
+    try { await runPurchase(run); } finally { state.active = false; }
   });
   return id;
+}
+
+/**
+ * Hosted: the caller holds the cross-instance lock and streams `run.snapshot.events` while `done`
+ * settles. The terminal run is saved to Redis so status, agreement and DeFi requests can find it.
+ */
+export function startHostedRun(mode: Mode) {
+  const run = newRun(mode, Date.now());
+  const done = runPurchase(run).then(() => saveRun(run.snapshot.id, run));
+  return { run, done };
 }

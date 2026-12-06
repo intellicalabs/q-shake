@@ -1,4 +1,5 @@
-import { getRun } from './demo-server';
+import { findRun } from './demo-server';
+import { hosted } from './hosted';
 
 export const privateHeaders = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
 
@@ -14,9 +15,21 @@ export function localOnly(request: Request) {
   return origin ? origin === `http://${host}` : request.method === 'GET';
 }
 
-export function requestedRun(request: Request) {
+/**
+ * Local: loopback only. Hosted: public, but only same-origin browser requests over HTTPS.
+ * State-changing routes additionally go through acquireRun() rate limits.
+ */
+export function allowed(request: Request) {
+  if (!hosted()) return localOnly(request);
+  const host = request.headers.get('host');
+  if (!host || request.headers.get('sec-fetch-site') === 'cross-site') return false;
+  const origin = request.headers.get('origin');
+  return origin ? origin === `https://${host}` : request.method === 'GET';
+}
+
+export async function requestedRun(request: Request) {
   const id = new URL(request.url).searchParams.get('runId');
-  return id && /^[A-Za-z0-9_-]{43}$/.test(id) ? getRun(id) : undefined;
+  return id && /^[A-Za-z0-9_-]{43}$/.test(id) ? findRun(id) : undefined;
 }
 
 export async function readSmallJSON(request: Request) {

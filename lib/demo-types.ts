@@ -18,6 +18,7 @@ export type Payment = {
 export type Observation = { ciphertext: string; rejected: boolean };
 export type DefiResult = {
   state: 'hold' | 'pending' | 'confirmed' | 'failed';
+  model?: string;
   modelAction: 'swap' | 'hold';
   reason: string;
   guardrail?: string;

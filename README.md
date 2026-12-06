@@ -6,7 +6,17 @@ Two deterministic agents buy and deliver confidential synthetic research. The bu
 
 ## Public seller profile
 
-Deploy the Next.js project to Vercel from the GitHub repository. Open `/seller` on the deployed domain for the seller’s identity and service description. The public deployment serves the read-only profile and redirects `/` to `/seller`. The purchase dashboard requires the local launcher and serves only loopback requests.
+Deploy the Next.js project to Vercel from the GitHub repository. Open `/seller` on the deployed domain for the seller’s identity and service description. Without hosted configuration, the deployment serves the read-only profile and redirects `/` to `/seller`.
+
+### Hosted mode
+
+Set `QH_HOSTED=1` to serve the full Run, Result and Seller app publicly. Anyone can run a real Hedera Testnet purchase and the DeFi step. Hosted mode differs from local mode in four ways:
+- Secrets come from env vars instead of `local-data/`.
+- Shared state lives in Upstash Redis: the payment and swap journals, saved runs and rate limits.
+- Claude Opus 5.5 makes the swap-or-hold decision instead of Apple's on-device model.
+- Each purchase streams its progress back in the same request.
+
+Required env vars: `QH_HOSTED`, `ANTHROPIC_API_KEY`, `HEDERA_BUYER_KEY`, `HEDERA_SELLER_ADDRESS`, `HEDERA_SETTLEMENT_CONTRACT`, `HEDERA_SETTLEMENT_CODE_HASH`, `BUYER_MLDSA_SEED`, `SELLER_MLDSA_SEED` (base64 of the 32-byte seeds), `DEMO_MODE=ens` with the `ENS_*` values and both `*_MLDSA_KEY_PIN`s, `ENS_PAYEE_ADDRESS`, `QH_HEDERA_DEFI=1`. Optional: `HEDERA_DEMO_PRICE_TINYBARS`, `HEDERA_DEMO_MAX_TINYBARS`, `QH_DAILY_RUN_LIMIT`. Connect Upstash for Redis from the Vercel Marketplace; it adds `KV_REST_API_URL` and `KV_REST_API_TOKEN`. Limits and the threat model are in [SECURITY.md](SECURITY.md#hosted-mode-qh_hosted1-vercel).
 
 For the custom domain, add the full hostname to the Vercel project first and copy the CNAME target Vercel displays into your DNS provider. When the public `/seller` URL loads over HTTPS, set that exact URL as `qhandshake.endpoint` and `ENS_SELLER_ENDPOINT`. [Vercel custom domain setup](https://vercel.com/docs/domains/working-with-domains/add-a-domain)
 
